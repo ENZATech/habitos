@@ -115,10 +115,26 @@ class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao, 
     }
     fun startFocus(task: TaskEntity) { viewModelScope.launch { val now = System.currentTimeMillis(); focusDao.insert(FocusSessionEntity(taskId = task.id, taskTitle = task.title, plannedMin = task.durationMin, endAtMillis = now + task.durationMin * 60_000L)) } }
     fun startBreak() { viewModelScope.launch { val now = System.currentTimeMillis(); focusDao.insert(FocusSessionEntity(taskId = null, taskTitle = "Take a short break", plannedMin = 5, endAtMillis = now + 300_000L)) } }
+    fun takeBreak(session: FocusSessionEntity) { viewModelScope.launch {
+        focusDao.update(session.copy(status = FocusStatus.ABANDONED))
+        val now = System.currentTimeMillis()
+        focusDao.insert(FocusSessionEntity(taskId = null, taskTitle = "Take a short break", plannedMin = 5, endAtMillis = now + 300_000L))
+    } }
     fun pauseFocus(session: FocusSessionEntity) { viewModelScope.launch { focusDao.update(session.copy(status = FocusStatus.PAUSED, remainingMsWhenPaused = remaining(session))) } }
     fun resumeFocus(session: FocusSessionEntity) { viewModelScope.launch { focusDao.update(session.copy(status = FocusStatus.RUNNING, endAtMillis = System.currentTimeMillis() + (session.remainingMsWhenPaused ?: 0), remainingMsWhenPaused = null)) } }
     fun extendFocus(session: FocusSessionEntity) { viewModelScope.launch { focusDao.update(session.copy(status = FocusStatus.RUNNING, endAtMillis = System.currentTimeMillis() + remaining(session) + 300_000, remainingMsWhenPaused = null)) } }
-    fun finishFocus(session: FocusSessionEntity, done: Boolean) { viewModelScope.launch { focusDao.update(session.copy(status = if (done) FocusStatus.DONE else FocusStatus.ABANDONED)); if (done && session.taskId != null) dao.update(TaskEntity(id = session.taskId, title = session.taskTitle, status = TaskStatus.DONE, completedAtMillis = System.currentTimeMillis())) } }
+    fun finishFocus(session: FocusSessionEntity, done: Boolean) { viewModelScope.launch { focusDao.update(session.copy(status = if (done) FocusStatus.DONE else FocusStatus.ABANDONED)); if (done && session.taskId != null) dao.getById(session.taskId)?.let { dao.update(it.copy(status = TaskStatus.DONE, completedAtMillis = System.currentTimeMillis())) } } }
+    fun expireFocus(session: FocusSessionEntity) { viewModelScope.launch { focusDao.update(session.copy(status = FocusStatus.DONE, remainingMsWhenPaused = 0)) } }
+    fun makeSmaller(session: FocusSessionEntity, title: String, minutes: Int) {
+        if (title.isBlank()) return
+        viewModelScope.launch {
+            focusDao.update(session.copy(status = FocusStatus.ABANDONED))
+            val id = dao.insert(TaskEntity(title = title.trim(), status = TaskStatus.PLANNED, scheduledEpochDay = LocalDate.now().toEpochDay(), durationMin = minutes, parentTaskId = session.taskId))
+            val now = System.currentTimeMillis()
+            focusDao.insert(FocusSessionEntity(taskId = id, taskTitle = title.trim(), plannedMin = minutes, endAtMillis = now + minutes * 60_000L))
+        }
+    }
+    fun nextTask(current: FocusSessionEntity): TaskEntity? = allPlanned.value.firstOrNull { it.id != current.taskId && it.status == TaskStatus.PLANNED }
     private fun remaining(session: FocusSessionEntity) = if (session.status == FocusStatus.PAUSED) session.remainingMsWhenPaused ?: 0L else (session.endAtMillis - System.currentTimeMillis()).coerceAtLeast(0L)
     fun star(task: TaskEntity) { viewModelScope.launch {
         val starred = tasks.value.count { it.isBig3 }
@@ -167,17 +183,21 @@ class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao, 
         val id = editing?.id ?: return@LaunchedEffect
         if (id > 0) vm.subtasks(id).collect { childTasks = it }
     }
-    Scaffold(containerColor = Canvas, snackbarHost = { SnackbarHost(snackbar) }, bottomBar = {
-        NavigationBar(containerColor = Color.White) {
-            listOf("Today", "Inbox", "Plan", "Routines", "Me").forEach { label ->
-                NavigationBarItem(selected == label, onClick = { vm.select(label) }, icon = { Text(when(label) { "Today" -> "◷"; "Inbox" -> "＋"; "Plan" -> "▦"; "Routines" -> "⌁"; else -> "☺" }, style = MaterialTheme.typography.titleLarge) }, label = { Text(label) })
+    val tabBar: @Composable () -> Unit = {
+        if (focus == null) {
+            NavigationBar(containerColor = Color.White) {
+                listOf("Today", "Inbox", "Plan", "Routines", "Me").forEach { label ->
+                    NavigationBarItem(selected == label, onClick = { vm.select(label) }, icon = { Text(when(label) { "Today" -> "◷"; "Inbox" -> "＋"; "Plan" -> "▦"; "Routines" -> "⌁"; else -> "☺" }, style = MaterialTheme.typography.titleLarge) }, label = { Text(label) })
+                }
             }
         }
-    }) { padding ->
+    }
+    Scaffold(containerColor = Canvas, snackbarHost = { SnackbarHost(snackbar) }, bottomBar = tabBar) { padding ->
         LaunchedEffect(tooManyBig3) { if (tooManyBig3) { snackbar.showSnackbar("Pick the 3 that matter most"); vm.clearBigThreeMessage() } }
         editing?.let { task -> TaskEditor(task, childTasks, buffer, onAddSubtask = { vm.addSubtask(task.id, it) }, onDeleteSubtask = vm::deleteSubtask, onDismiss = { editing = null }, onSave = { vm.save(it); editing = null }) }
-        Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 22.dp)) {
-            if (focus != null) FocusOverlay(focus!!, vm)
+        if (focus != null) {
+            FocusOverlay(focus!!, vm, onExit = { vm.finishFocus(focus!!, false) })
+        } else Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 22.dp)) {
             when (selected) {
                 "Inbox" -> {
                     Spacer(Modifier.height(24.dp)); Text("Inbox", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Medium)
@@ -386,16 +406,33 @@ class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao, 
     }
 }
 
-@Composable private fun FocusOverlay(session: FocusSessionEntity, vm: HabitsViewModel) {
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable private fun FocusOverlay(session: FocusSessionEntity, vm: HabitsViewModel, onExit: () -> Unit) {
+    val view = androidx.compose.ui.platform.LocalView.current
+    DisposableEffect(session.id) {
+        view.keepScreenOn = true
+        onDispose { view.keepScreenOn = false }
+    }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var showSmaller by remember { mutableStateOf(false) }
+    var customStep by remember { mutableStateOf("") }
     LaunchedEffect(session.id, session.status, session.endAtMillis, session.remainingMsWhenPaused) {
-        while (true) { now = System.currentTimeMillis(); if (session.status == FocusStatus.RUNNING && now >= session.endAtMillis) { vm.finishFocus(session, false); break }; delay(500) }
+        while (true) { now = System.currentTimeMillis(); if (session.status == FocusStatus.RUNNING && now >= session.endAtMillis) { vm.expireFocus(session); break }; delay(500) }
     }
     val left = if (session.status == FocusStatus.PAUSED) session.remainingMsWhenPaused ?: 0 else (session.endAtMillis - now).coerceAtLeast(0)
     val total = session.plannedMin.coerceAtLeast(1) * 60_000L
     val fraction = (left.toFloat() / total).coerceIn(0f, 1f)
-    Surface(Modifier.fillMaxSize(), color = Canvas, tonalElevation = 8.dp) {
-        Column(Modifier.fillMaxSize().padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+    Surface(Modifier.fillMaxSize(), color = Canvas) {
+        if (session.status == FocusStatus.DONE) {
+            Column(Modifier.fillMaxSize().padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                Text("Nice. ${session.plannedMin} minutes done.", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(20.dp))
+                Button(onClick = { vm.takeBreak(session) }, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Take a 5-minute break") }
+                val next = vm.nextTask(session)
+                if (next != null) TextButton(onClick = { vm.startFocus(next) }) { Text("Next task: ${next.title}") }
+                TextButton(onClick = onExit) { Text("Back to today") }
+            }
+        } else Column(Modifier.fillMaxSize().padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
             Text("FOCUS", color = Indigo, style = MaterialTheme.typography.labelLarge)
             Spacer(Modifier.height(18.dp)); Text(session.taskTitle, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Medium)
             Spacer(Modifier.height(30.dp))
@@ -410,7 +447,18 @@ class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao, 
                 TextButton(onClick = { vm.extendFocus(session) }) { Text("+5 min") }
                 TextButton(onClick = { vm.finishFocus(session, true) }) { Text("Done") }
             }
-            TextButton(onClick = { vm.finishFocus(session, false) }) { Text("Leave focus") }
+            TextButton(onClick = { showSmaller = true }) { Text("Stuck? Make it smaller") }
+            TextButton(onClick = onExit) { Text("Leave focus") }
+        }
+    }
+    if (showSmaller) ModalBottomSheet(onDismissRequest = { showSmaller = false }) {
+        Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Make the next step smaller", style = MaterialTheme.typography.titleLarge)
+            listOf("Open it and read the first line" to 2, "Do just 2 minutes" to 2, "Write the next 3 steps" to 5).forEach { (suggestion, mins) ->
+                OutlinedButton(onClick = { if (session.taskId != null) vm.makeSmaller(session, suggestion, mins); showSmaller = false }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(suggestion) }
+            }
+            OutlinedTextField(customStep, { customStep = it }, Modifier.fillMaxWidth(), label = { Text("Or write your own small step") }, singleLine = true)
+            Button(onClick = { if (session.taskId != null) vm.makeSmaller(session, customStep, 5); showSmaller = false }, enabled = customStep.isNotBlank(), modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Start a 5-minute focus") }
         }
     }
 }

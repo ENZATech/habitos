@@ -15,6 +15,7 @@ interface TaskDao {
     @Query("SELECT * FROM tasks WHERE status = 'PLANNED' ORDER BY scheduledEpochDay, startMinute") fun allPlanned(): Flow<List<TaskEntity>>
     @Query("SELECT * FROM tasks WHERE status = 'PLANNED' AND scheduledEpochDay < :day ORDER BY scheduledEpochDay") fun openBefore(day: Long): Flow<List<TaskEntity>>
     @Query("SELECT * FROM tasks WHERE parentTaskId = :parentId ORDER BY createdAtMillis") fun subtasks(parentId: Long): Flow<List<TaskEntity>>
+    @Query("SELECT * FROM tasks WHERE id = :id LIMIT 1") suspend fun getById(id: Long): TaskEntity?
     @Insert suspend fun insert(task: TaskEntity): Long
     @Insert suspend fun insertRestorable(task: TaskEntity): Long
     @Update suspend fun update(task: TaskEntity)
