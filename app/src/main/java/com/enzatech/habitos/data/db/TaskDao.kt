@@ -13,6 +13,10 @@ interface TaskDao {
     @Query("SELECT * FROM tasks WHERE scheduledEpochDay = :day AND isBig3 = 1 AND status = 'PLANNED'") fun bigThree(day: Long): Flow<List<TaskEntity>>
     @Query("SELECT * FROM tasks WHERE scheduledEpochDay = :day AND status IN ('PLANNED','DONE') ORDER BY startMinute IS NULL, startMinute") fun forDate(day: Long): Flow<List<TaskEntity>>
     @Query("SELECT * FROM tasks WHERE status = 'PLANNED' ORDER BY scheduledEpochDay, startMinute") fun allPlanned(): Flow<List<TaskEntity>>
+    @Query("SELECT * FROM tasks WHERE status = 'PLANNED' AND scheduledEpochDay < :day") suspend fun overduePlanned(day: Long): List<TaskEntity>
+    @Query("SELECT * FROM tasks WHERE scheduledEpochDay = :day AND status IN ('PLANNED','DONE') ORDER BY startMinute IS NULL, startMinute") suspend fun tasksForDay(day: Long): List<TaskEntity>
+    @Query("SELECT * FROM tasks WHERE scheduledEpochDay >= :startDay AND scheduledEpochDay < :endDay AND status = 'DONE'") suspend fun doneBetween(startDay: Long, endDay: Long): List<TaskEntity>
+    @Query("SELECT * FROM tasks WHERE status = 'PLANNED' AND scheduledEpochDay >= :startDay AND scheduledEpochDay < :endDay ORDER BY scheduledEpochDay, startMinute") suspend fun plannedBetween(startDay: Long, endDay: Long): List<TaskEntity>
     @Query("SELECT * FROM tasks WHERE status = 'PLANNED' AND reminderEnabled = 1 AND scheduledEpochDay IS NOT NULL AND startMinute IS NOT NULL") suspend fun reminderTasks(): List<TaskEntity>
     @Query("SELECT * FROM tasks WHERE status = 'PLANNED' AND scheduledEpochDay < :day ORDER BY scheduledEpochDay") fun openBefore(day: Long): Flow<List<TaskEntity>>
     @Query("SELECT * FROM tasks WHERE parentTaskId = :parentId ORDER BY createdAtMillis") fun subtasks(parentId: Long): Flow<List<TaskEntity>>

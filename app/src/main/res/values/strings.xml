@@ -13,4 +13,6 @@
     <string name="focus_finished_title">Focus session complete</string>
     <string name="focus_finished_message">Nice work on %1$s.</string>
     <string name="routine_start_reminder">It’s time to start your routine.</string>
+    <string name="weekly_reset_title">A gentle weekly reset</string>
+    <string name="weekly_reset_message">Take a moment to choose what to carry forward.</string>
 </resources>
