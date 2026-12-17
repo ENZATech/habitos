@@ -29,6 +29,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.Canvas as ComposeCanvas
 import androidx.compose.material3.*
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -599,6 +600,7 @@ class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao, 
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable private fun FocusOverlay(session: FocusSessionEntity, vm: HabitsViewModel, onExit: () -> Unit) {
     val view = androidx.compose.ui.platform.LocalView.current
     DisposableEffect(session.id) {
