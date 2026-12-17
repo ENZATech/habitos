@@ -195,7 +195,7 @@ class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao, 
         val taskId = activity?.intent?.getLongExtra(ReminderScheduler.EXTRA_TASK_ID, -1L) ?: -1L
         if (taskId > 0) {
             vm.startFocus(taskId)
-            activity.intent.removeExtra(ReminderScheduler.EXTRA_TASK_ID)
+            activity?.intent?.removeExtra(ReminderScheduler.EXTRA_TASK_ID)
         }
     }
     val tabBar: @Composable () -> Unit = {
