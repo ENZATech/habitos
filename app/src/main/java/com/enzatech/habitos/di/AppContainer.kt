@@ -9,6 +9,7 @@ import com.enzatech.habitos.data.db.LifeAreaEntity
 import com.enzatech.habitos.data.repo.*
 import com.enzatech.habitos.data.prefs.SettingsStore
 import com.enzatech.habitos.data.prefs.StatsStore
+import com.enzatech.habitos.notifications.ReminderScheduler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -33,6 +34,7 @@ class AppContainer(context: Context) {
     val focusRepository by lazy { FocusRepository(database.focusDao()) }
     val settingsStore = SettingsStore(context.applicationContext)
     val statsStore = StatsStore(context.applicationContext)
+    val reminderScheduler = ReminderScheduler(context.applicationContext)
 
     private companion object {
         val defaultAreas = listOf(

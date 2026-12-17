@@ -55,6 +55,7 @@ import com.enzatech.habitos.data.db.TaskStatus
 import com.enzatech.habitos.data.db.RoutineDao
 import com.enzatech.habitos.data.db.RoutineWithSteps
 import com.enzatech.habitos.data.prefs.SettingsStore
+import com.enzatech.habitos.notifications.ReminderScheduler
 import com.enzatech.habitos.ui.theme.HabitOSTheme
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -73,13 +74,13 @@ class MainActivity : ComponentActivity() {
         val app = application as HabitOSApp
         val dao = app.container.database.taskDao()
         setContent {
-            val vm: HabitsViewModel = viewModel(factory = HabitsViewModel.factory(dao, app.container.database.focusDao(), app.container.settingsStore, app.container.database.routineDao()))
+            val vm: HabitsViewModel = viewModel(factory = HabitsViewModel.factory(dao, app.container.database.focusDao(), app.container.settingsStore, app.container.database.routineDao(), app.container.reminderScheduler))
             HabitTheme { HabitRoot(vm) }
         }
     }
 }
 
-class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao, private val settingsStore: SettingsStore, routineDao: RoutineDao) : ViewModel() {
+class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao, private val settingsStore: SettingsStore, routineDao: RoutineDao, private val reminderScheduler: ReminderScheduler) : ViewModel() {
     val selectedDay = MutableStateFlow(LocalDate.now())
     private val today = LocalDate.now().toEpochDay()
     val inbox = dao.inbox().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -88,12 +89,14 @@ class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao, 
     val activeFocus = focusDao.active().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
     val tab = MutableStateFlow("Today")
     val bufferMultiplier = settingsStore.settings.map { it.bufferMultiplier }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 1.5f)
+    val reminderPermissionAsked = settingsStore.settings.map { it.reminderPermissionAsked }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+    fun markReminderPermissionAsked() { viewModelScope.launch { settingsStore.setReminderPermissionAsked(true) } }
     val routines = routineDao.activeWithSteps().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val bigThreeMessage = MutableStateFlow(false)
     fun subtasks(parentId: Long): Flow<List<TaskEntity>> = dao.subtasks(parentId)
     fun add(title: String) { if (title.isNotBlank()) viewModelScope.launch { dao.insert(TaskEntity(title = title.trim())) } }
-    fun plan(task: TaskEntity, date: LocalDate = selectedDay.value) { viewModelScope.launch { dao.update(task.copy(status = TaskStatus.PLANNED, scheduledEpochDay = date.toEpochDay())) } }
-    fun save(task: TaskEntity) { viewModelScope.launch { if (task.id == 0L) dao.insert(task) else dao.update(task) } }
+    fun plan(task: TaskEntity, date: LocalDate = selectedDay.value) { viewModelScope.launch { val updated = task.copy(status = TaskStatus.PLANNED, scheduledEpochDay = date.toEpochDay()); dao.update(updated); reminderScheduler.scheduleFor(updated, settingsStore.settings.first().reminderLeadMin) } }
+    fun save(task: TaskEntity) { viewModelScope.launch { val id = if (task.id == 0L) dao.insert(task) else task.id.also { dao.update(task) }; reminderScheduler.scheduleFor(if (task.id == 0L) task.copy(id = id) else task, settingsStore.settings.first().reminderLeadMin) } }
     fun toggle(task: TaskEntity) { viewModelScope.launch { val done = task.status != TaskStatus.DONE; dao.update(task.copy(status = if (done) TaskStatus.DONE else TaskStatus.PLANNED, completedAtMillis = if (done) System.currentTimeMillis() else null)) } }
     fun moveDate(date: LocalDate) { selectedDay.value = date }
     fun moveTomorrow(task: TaskEntity) { viewModelScope.launch { dao.update(task.copy(scheduledEpochDay = selectedDay.value.plusDays(1).toEpochDay())) } }
@@ -114,6 +117,7 @@ class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao, 
         }
     }
     fun startFocus(task: TaskEntity) { viewModelScope.launch { val now = System.currentTimeMillis(); focusDao.insert(FocusSessionEntity(taskId = task.id, taskTitle = task.title, plannedMin = task.durationMin, endAtMillis = now + task.durationMin * 60_000L)) } }
+    fun startFocus(taskId: Long) { viewModelScope.launch { dao.getById(taskId)?.let { val now = System.currentTimeMillis(); focusDao.insert(FocusSessionEntity(taskId = it.id, taskTitle = it.title, plannedMin = it.durationMin, endAtMillis = now + it.durationMin * 60_000L)) } } }
     fun startBreak() { viewModelScope.launch { val now = System.currentTimeMillis(); focusDao.insert(FocusSessionEntity(taskId = null, taskTitle = "Take a short break", plannedMin = 5, endAtMillis = now + 300_000L)) } }
     fun takeBreak(session: FocusSessionEntity) { viewModelScope.launch {
         focusDao.update(session.copy(status = FocusStatus.ABANDONED))
@@ -123,8 +127,8 @@ class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao, 
     fun pauseFocus(session: FocusSessionEntity) { viewModelScope.launch { focusDao.update(session.copy(status = FocusStatus.PAUSED, remainingMsWhenPaused = remaining(session))) } }
     fun resumeFocus(session: FocusSessionEntity) { viewModelScope.launch { focusDao.update(session.copy(status = FocusStatus.RUNNING, endAtMillis = System.currentTimeMillis() + (session.remainingMsWhenPaused ?: 0), remainingMsWhenPaused = null)) } }
     fun extendFocus(session: FocusSessionEntity) { viewModelScope.launch { focusDao.update(session.copy(status = FocusStatus.RUNNING, endAtMillis = System.currentTimeMillis() + remaining(session) + 300_000, remainingMsWhenPaused = null)) } }
-    fun finishFocus(session: FocusSessionEntity, done: Boolean) { viewModelScope.launch { focusDao.update(session.copy(status = if (done) FocusStatus.DONE else FocusStatus.ABANDONED)); if (done && session.taskId != null) dao.getById(session.taskId)?.let { dao.update(it.copy(status = TaskStatus.DONE, completedAtMillis = System.currentTimeMillis())) } } }
-    fun expireFocus(session: FocusSessionEntity) { viewModelScope.launch { focusDao.update(session.copy(status = FocusStatus.DONE, remainingMsWhenPaused = 0)) } }
+    fun finishFocus(session: FocusSessionEntity, done: Boolean) { viewModelScope.launch { focusDao.update(session.copy(status = if (done) FocusStatus.DONE else FocusStatus.ABANDONED)); if (done) reminderScheduler.notifyFocusFinished(session.id, session.taskTitle); if (done && session.taskId != null) dao.getById(session.taskId)?.let { dao.update(it.copy(status = TaskStatus.DONE, completedAtMillis = System.currentTimeMillis())) } } }
+    fun expireFocus(session: FocusSessionEntity) { viewModelScope.launch { focusDao.update(session.copy(status = FocusStatus.DONE, remainingMsWhenPaused = 0)); reminderScheduler.notifyFocusFinished(session.id, session.taskTitle) } }
     fun makeSmaller(session: FocusSessionEntity, title: String, minutes: Int) {
         if (title.isBlank()) return
         viewModelScope.launch {
@@ -142,14 +146,14 @@ class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao, 
         else bigThreeMessage.value = true
     } }
     fun clearBigThreeMessage() { bigThreeMessage.value = false }
-    fun delete(task: TaskEntity) { viewModelScope.launch { dao.delete(task.id) } }
+    fun delete(task: TaskEntity) { viewModelScope.launch { dao.delete(task.id); reminderScheduler.cancelFor(task.id) } }
     fun undoDelete(task: TaskEntity) { viewModelScope.launch { dao.insert(task) } }
     fun addSubtask(parentId: Long, title: String) { if (title.isNotBlank()) viewModelScope.launch { dao.insert(TaskEntity(title = title.trim(), parentTaskId = parentId, status = TaskStatus.PLANNED)) } }
     fun deleteSubtask(task: TaskEntity) { viewModelScope.launch { dao.delete(task.id) } }
     fun select(value: String) { tab.value = value }
     companion object {
-        fun factory(dao: TaskDao, focusDao: FocusDao, settingsStore: SettingsStore, routineDao: RoutineDao) = object : ViewModelProvider.Factory {
-            @Suppress("UNCHECKED_CAST") override fun <T : ViewModel> create(modelClass: Class<T>): T = HabitsViewModel(dao, focusDao, settingsStore, routineDao) as T
+        fun factory(dao: TaskDao, focusDao: FocusDao, settingsStore: SettingsStore, routineDao: RoutineDao, reminderScheduler: ReminderScheduler) = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST") override fun <T : ViewModel> create(modelClass: Class<T>): T = HabitsViewModel(dao, focusDao, settingsStore, routineDao, reminderScheduler) as T
         }
     }
 }
@@ -178,10 +182,21 @@ class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao, 
     val tooManyBig3 by vm.bigThreeMessage.collectAsStateWithLifecycle()
     var todayTimeline by remember { mutableStateOf(false) }
     var showLater by remember { mutableStateOf(false) }
+    var showNotificationExplanation by remember { mutableStateOf(false) }
+    val reminderPermissionRequested by vm.reminderPermissionAsked.collectAsStateWithLifecycle()
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     var childTasks by remember { mutableStateOf(emptyList<TaskEntity>()) }
     LaunchedEffect(editing?.id) {
         val id = editing?.id ?: return@LaunchedEffect
         if (id > 0) vm.subtasks(id).collect { childTasks = it }
+    }
+    LaunchedEffect(context) {
+        val activity = context as? android.app.Activity
+        val taskId = activity?.intent?.getLongExtra(ReminderScheduler.EXTRA_TASK_ID, -1L) ?: -1L
+        if (taskId > 0) {
+            vm.startFocus(taskId)
+            activity.intent.removeExtra(ReminderScheduler.EXTRA_TASK_ID)
+        }
     }
     val tabBar: @Composable () -> Unit = {
         if (focus == null) {
@@ -193,8 +208,18 @@ class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao, 
         }
     }
     Scaffold(containerColor = Canvas, snackbarHost = { SnackbarHost(snackbar) }, bottomBar = tabBar) { padding ->
+        if (showNotificationExplanation) AlertDialog(
+            onDismissRequest = { showNotificationExplanation = false },
+            title = { Text("Gentle task reminders") },
+            text = { Text(androidx.compose.ui.res.stringResource(R.string.reminder_permission_explanation)) },
+            confirmButton = { TextButton(onClick = {
+                showNotificationExplanation = false
+                if (android.os.Build.VERSION.SDK_INT >= 33) notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+            }) { Text("Continue") } },
+            dismissButton = { TextButton(onClick = { showNotificationExplanation = false }) { Text("Later") } },
+        )
         LaunchedEffect(tooManyBig3) { if (tooManyBig3) { snackbar.showSnackbar("Pick the 3 that matter most"); vm.clearBigThreeMessage() } }
-        editing?.let { task -> TaskEditor(task, childTasks, buffer, onAddSubtask = { vm.addSubtask(task.id, it) }, onDeleteSubtask = vm::deleteSubtask, onDismiss = { editing = null }, onSave = { vm.save(it); editing = null }) }
+        editing?.let { task -> TaskEditor(task, childTasks, buffer, onAddSubtask = { vm.addSubtask(task.id, it) }, onDeleteSubtask = vm::deleteSubtask, onDismiss = { editing = null }, onSave = { saved -> vm.save(saved); if (saved.reminderEnabled && saved.startMinute != null && saved.scheduledEpochDay != null && android.os.Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED && !reminderPermissionRequested) { vm.markReminderPermissionAsked(); showNotificationExplanation = true }; editing = null }) }
         if (focus != null) {
             FocusOverlay(focus!!, vm, onExit = { vm.finishFocus(focus!!, false) })
         } else Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 22.dp)) {

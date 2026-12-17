@@ -1,4 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">HabitOS</string>
+    <string name="reminder_lead">Starting soon: %1$s</string>
+    <string name="reminder_start">Time to start: %1$s</string>
+    <string name="reminder_nudge">Still on for %1$s? Start small.</string>
+    <string name="reminder_wrap_up">Wrap up soon</string>
+    <string name="reminder_snoozed">Time to return to %1$s</string>
+    <string name="reminder_action_start">Start</string>
+    <string name="reminder_action_snooze">Snooze 5 min</string>
+    <string name="reminder_action_skip">Skip</string>
+    <string name="reminder_permission_explanation">Allow notifications so HabitOS can gently remind you when it is time to start.</string>
+    <string name="focus_finished_title">Focus session complete</string>
+    <string name="focus_finished_message">Nice work on %1$s.</string>
 </resources>
