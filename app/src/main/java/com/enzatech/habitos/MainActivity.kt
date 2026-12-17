@@ -1,6 +1,7 @@
 package com.enzatech.habitos
 
 import android.os.Bundle
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
@@ -31,6 +32,7 @@ import com.enzatech.habitos.data.db.TaskDao
 import com.enzatech.habitos.data.db.TaskEntity
 import com.enzatech.habitos.data.db.FocusDao
 import com.enzatech.habitos.data.db.FocusSessionEntity
+import com.enzatech.habitos.ui.theme.HabitOSTheme
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
@@ -44,6 +46,7 @@ private val Canvas = Color(0xFFF6F4EF)
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         val dao = (application as HabitOSApp).container.database.taskDao()
         setContent {
             val vm: HabitsViewModel = viewModel(factory = HabitsViewModel.factory(dao, (application as HabitOSApp).container.database.focusDao()))
@@ -85,9 +88,7 @@ class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao) 
     }
 }
 
-@Composable private fun HabitTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = lightColorScheme(primary = Indigo, background = Canvas, surface = Color.White, onSurface = Ink), content = content)
-}
+@Composable private fun HabitTheme(content: @Composable () -> Unit) = HabitOSTheme(content = content)
 
 @Composable private fun HabitRoot(vm: HabitsViewModel) {
     val selected by vm.tab.collectAsStateWithLifecycle()
