@@ -3,10 +3,14 @@ package com.enzatech.habitos.data.db
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import kotlinx.serialization.Serializable
 
+@Serializable
 enum class TaskStatus { INBOX, PLANNED, DONE, SKIPPED }
+@Serializable
 enum class FocusStatus { RUNNING, PAUSED, DONE, ABANDONED }
 
+@Serializable
 @Entity(tableName = "life_areas")
 data class LifeAreaEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -16,6 +20,7 @@ data class LifeAreaEntity(
     val sortOrder: Int,
 )
 
+@Serializable
 @Entity(tableName = "tasks", indices = [Index("scheduledEpochDay"), Index("status")])
 data class TaskEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -38,6 +43,7 @@ data class TaskEntity(
     val createdAtMillis: Long = System.currentTimeMillis(),
 )
 
+@Serializable
 @Entity(tableName = "routines")
 data class RoutineEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -49,6 +55,7 @@ data class RoutineEntity(
     val isActive: Boolean = true,
 )
 
+@Serializable
 @Entity(tableName = "routine_steps", indices = [Index("routineId")])
 data class RoutineStepEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -58,6 +65,7 @@ data class RoutineStepEntity(
     val sortOrder: Int,
 )
 
+@Serializable
 @Entity(tableName = "routine_logs", indices = [Index(value = ["routineId", "epochDay"], unique = true)])
 data class RoutineLogEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -67,6 +75,7 @@ data class RoutineLogEntity(
     val finished: Boolean = false,
 )
 
+@Serializable
 @Entity(tableName = "focus_sessions", indices = [Index("taskId")])
 data class FocusSessionEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,

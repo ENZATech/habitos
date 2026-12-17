@@ -8,6 +8,9 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface TaskDao {
+    @Query("SELECT * FROM tasks") suspend fun exportAll(): List<TaskEntity>
+    @Query("DELETE FROM tasks") suspend fun clearAll()
+    @Insert suspend fun insertAll(tasks: List<TaskEntity>)
     @Query("SELECT * FROM tasks WHERE status = 'INBOX' ORDER BY createdAtMillis DESC") fun inbox(): Flow<List<TaskEntity>>
     @Query("SELECT * FROM tasks WHERE scheduledEpochDay = :day AND status IN ('PLANNED','DONE') ORDER BY startMinute IS NULL, startMinute") fun day(day: Long): Flow<List<TaskEntity>>
     @Query("SELECT * FROM tasks WHERE scheduledEpochDay = :day AND isBig3 = 1 AND status = 'PLANNED'") fun bigThree(day: Long): Flow<List<TaskEntity>>
@@ -30,6 +33,9 @@ interface TaskDao {
 
 @Dao
 interface AreaDao {
+    @Query("SELECT * FROM life_areas") suspend fun exportAll(): List<LifeAreaEntity>
+    @Query("DELETE FROM life_areas") suspend fun clearAll()
+    @Insert suspend fun insertAllForRestore(areas: List<LifeAreaEntity>)
     @Query("SELECT * FROM life_areas ORDER BY sortOrder") fun observeAll(): Flow<List<LifeAreaEntity>>
     @Insert(onConflict = androidx.room.OnConflictStrategy.IGNORE) suspend fun insertAll(areas: List<LifeAreaEntity>)
 }
@@ -41,6 +47,15 @@ data class RoutineWithSteps(
 
 @Dao
 interface RoutineDao {
+    @Query("SELECT * FROM routines") suspend fun exportRoutines(): List<RoutineEntity>
+    @Query("SELECT * FROM routine_steps") suspend fun exportSteps(): List<RoutineStepEntity>
+    @Query("SELECT * FROM routine_logs") suspend fun exportLogs(): List<RoutineLogEntity>
+    @Query("DELETE FROM routine_logs") suspend fun clearLogs()
+    @Query("DELETE FROM routine_steps") suspend fun clearSteps()
+    @Query("DELETE FROM routines") suspend fun clearRoutines()
+    @Insert suspend fun insertRoutines(items: List<RoutineEntity>)
+    @Insert suspend fun insertSteps(items: List<RoutineStepEntity>)
+    @Insert suspend fun insertLogs(items: List<RoutineLogEntity>)
     @androidx.room.Transaction
     @Query("SELECT * FROM routines WHERE isActive = 1 ORDER BY name") fun activeWithSteps(): Flow<List<RoutineWithSteps>>
     @Query("SELECT * FROM routines ORDER BY name") fun all(): Flow<List<RoutineEntity>>

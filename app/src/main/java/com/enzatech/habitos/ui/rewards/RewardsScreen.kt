@@ -10,7 +10,7 @@ import com.enzatech.habitos.data.prefs.UserStats
 import com.enzatech.habitos.domain.XpCalculator
 
 @Composable
-fun RewardsScreen(stats: UserStats, modifier: Modifier = Modifier) {
+fun RewardsScreen(stats: UserStats, onSettings: () -> Unit, modifier: Modifier = Modifier) {
     val level = XpCalculator.level(stats.xp)
     val withinLevel = stats.xp % 200
     val achievements = listOf(
@@ -47,6 +47,7 @@ fun RewardsScreen(stats: UserStats, modifier: Modifier = Modifier) {
                 }
             }
             Text("Achievements", style = MaterialTheme.typography.titleLarge)
+            TextButton(onClick = onSettings) { Text("Settings") }
         }
         items(achievements.size) { index ->
             val (key, label) = achievements[index]

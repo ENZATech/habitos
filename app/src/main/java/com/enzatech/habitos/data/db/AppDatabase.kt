@@ -15,4 +15,5 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun areaDao(): AreaDao
     abstract fun routineDao(): RoutineDao
     abstract fun focusDao(): FocusDao
+
 }

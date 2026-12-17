@@ -5,9 +5,11 @@ import androidx.datastore.preferences.core.*
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.Serializable
 
 private val Context.statsDataStore by preferencesDataStore(name = "stats")
 
+@Serializable
 data class UserStats(
     val xp: Int = 0,
     val streak: Int = 0,
@@ -43,4 +45,5 @@ class StatsStore(private val context: Context) {
             prefs[Keys.successfulDays] = updated.successfulEpochDays.map(Long::toString).toSet()
         }
     }
+    suspend fun replace(stats: UserStats) { update { stats } }
 }

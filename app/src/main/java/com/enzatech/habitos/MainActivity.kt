@@ -62,6 +62,11 @@ import com.enzatech.habitos.ui.routines.RoutineEditor
 import com.enzatech.habitos.ui.routines.RoutinesScreen
 import com.enzatech.habitos.ui.routines.RoutineRunScreen
 import com.enzatech.habitos.ui.rewards.RewardsScreen
+import com.enzatech.habitos.ui.settings.SettingsScreen
+import com.enzatech.habitos.data.db.AppDatabase
+import androidx.room.withTransaction
+import com.enzatech.habitos.data.backup.BackupSnapshot
+import com.enzatech.habitos.data.prefs.AppSettings
 import com.enzatech.habitos.data.prefs.SettingsStore
 import com.enzatech.habitos.data.prefs.StatsStore
 import com.enzatech.habitos.domain.StreakCalculator
@@ -73,6 +78,13 @@ import com.enzatech.habitos.ui.theme.HabitOSTheme
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.decodeFromString
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import android.content.Context
+import android.provider.Settings
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 
@@ -87,15 +99,17 @@ class MainActivity : ComponentActivity() {
         val app = application as HabitOSApp
         val dao = app.container.database.taskDao()
         setContent {
-            val vm: HabitsViewModel = viewModel(factory = HabitsViewModel.factory(dao, app.container.database.focusDao(), app.container.settingsStore, app.container.database.routineDao(), app.container.reminderScheduler, app.container.statsStore))
-            HabitTheme { HabitRoot(vm) }
+            val vm: HabitsViewModel = viewModel(factory = HabitsViewModel.factory(dao, app.container.database.focusDao(), app.container.settingsStore, app.container.database.routineDao(), app.container.reminderScheduler, app.container.statsStore, app.container.database))
+            val appearance by app.container.settingsStore.settings.collectAsStateWithLifecycle(initialValue = AppSettings())
+            val darkTheme = when (appearance.themeMode) { "DARK" -> true; "LIGHT" -> false; else -> androidx.compose.foundation.isSystemInDarkTheme() }
+            HabitOSTheme(darkTheme = darkTheme, accentKey = appearance.accentKey) { HabitRoot(vm, app.container) }
         }
     }
 }
 
 data class RoutineRunState(val routine: RoutineWithSteps, val completedIds: Set<Long>, val startedAtMillis: Long)
 
-class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao, private val settingsStore: SettingsStore, private val routineDao: RoutineDao, private val reminderScheduler: ReminderScheduler, private val statsStore: StatsStore) : ViewModel() {
+class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao, private val settingsStore: SettingsStore, private val routineDao: RoutineDao, private val reminderScheduler: ReminderScheduler, private val statsStore: StatsStore, private val database: AppDatabase) : ViewModel() {
     val selectedDay = MutableStateFlow(LocalDate.now())
     private val today = LocalDate.now().toEpochDay()
     val inbox = dao.inbox().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -248,17 +262,50 @@ class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao, 
         if (fresh) freshStartMessage.value = true
     }
     fun clearFreshStartMessage() { freshStartMessage.value = false }
+    fun setTheme(value: String) { viewModelScope.launch { settingsStore.setTheme(value) } }
+    fun setAccent(value: String) { viewModelScope.launch { settingsStore.setAccent(value) } }
+    fun setBuffer(value: Float) { viewModelScope.launch { settingsStore.setBuffer(value) } }
+    fun setReminderLead(value: Int) { viewModelScope.launch { settingsStore.setReminderLead(value); val lead = settingsStore.settings.first().reminderLeadMin; dao.reminderTasks().forEach { reminderScheduler.scheduleFor(it, lead) } } }
+    suspend fun exportBackup(): String {
+        val snapshot = BackupSnapshot(lifeAreas = database.areaDao().exportAll(), tasks = dao.exportAll(), routines = routineDao.exportRoutines(), routineSteps = routineDao.exportSteps(), routineLogs = routineDao.exportLogs(), focusSessions = focusDao.exportAll(), settings = settingsStore.settings.first(), stats = statsStore.stats.first())
+        return Json { prettyPrint = true }.encodeToString(BackupSnapshot.serializer(), snapshot)
+    }
+    suspend fun restoreBackup(json: String) {
+        val snapshot = Json.decodeFromString(BackupSnapshot.serializer(), json)
+        require(snapshot.formatVersion == 1)
+        dao.reminderTasks().forEach { reminderScheduler.cancelFor(it.id) }
+        routineDao.reminderRoutines().forEach { reminderScheduler.cancelRoutine(it.id) }
+        database.withTransaction {
+            dao.clearAll()
+            focusDao.clearAll()
+            routineDao.clearLogs()
+            routineDao.clearSteps()
+            routineDao.clearRoutines()
+            database.areaDao().clearAll()
+            database.areaDao().insertAllForRestore(snapshot.lifeAreas)
+            dao.insertAll(snapshot.tasks)
+            routineDao.insertRoutines(snapshot.routines)
+            routineDao.insertSteps(snapshot.routineSteps)
+            routineDao.insertLogs(snapshot.routineLogs)
+            focusDao.insertAll(snapshot.focusSessions)
+        }
+        settingsStore.replace(snapshot.settings)
+        statsStore.replace(snapshot.stats)
+        val lead = settingsStore.settings.first().reminderLeadMin
+        dao.reminderTasks().forEach { reminderScheduler.scheduleFor(it, lead) }
+        routineDao.reminderRoutines().forEach { reminderScheduler.scheduleRoutine(it) }
+    }
     fun select(value: String) { tab.value = value }
     companion object {
-        fun factory(dao: TaskDao, focusDao: FocusDao, settingsStore: SettingsStore, routineDao: RoutineDao, reminderScheduler: ReminderScheduler, statsStore: StatsStore) = object : ViewModelProvider.Factory {
-            @Suppress("UNCHECKED_CAST") override fun <T : ViewModel> create(modelClass: Class<T>): T = HabitsViewModel(dao, focusDao, settingsStore, routineDao, reminderScheduler, statsStore) as T
+        fun factory(dao: TaskDao, focusDao: FocusDao, settingsStore: SettingsStore, routineDao: RoutineDao, reminderScheduler: ReminderScheduler, statsStore: StatsStore, database: AppDatabase) = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST") override fun <T : ViewModel> create(modelClass: Class<T>): T = HabitsViewModel(dao, focusDao, settingsStore, routineDao, reminderScheduler, statsStore, database) as T
         }
     }
 }
 
 @Composable private fun HabitTheme(content: @Composable () -> Unit) = HabitOSTheme(content = content)
 
-@Composable private fun HabitRoot(vm: HabitsViewModel) {
+@Composable private fun HabitRoot(vm: HabitsViewModel, app: HabitOSApp) {
     val selected by vm.tab.collectAsStateWithLifecycle()
     val inbox by vm.inbox.collectAsStateWithLifecycle()
     val tasks by vm.tasks.collectAsStateWithLifecycle()
@@ -293,6 +340,23 @@ class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao, 
     val freshStart by vm.freshStartMessage.collectAsStateWithLifecycle()
     val celebrationCount by vm.big3Celebration.collectAsStateWithLifecycle()
     var celebrateBig3 by remember { mutableStateOf(false) }
+    var settingsOpen by remember { mutableStateOf(false) }
+    var importJson by remember { mutableStateOf<String?>(null) }
+    val settings by app.container.settingsStore.settings.collectAsStateWithLifecycle(initialValue = AppSettings())
+    val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) scope.launch {
+            runCatching {
+                val json = withContext(Dispatchers.IO) { vm.exportBackup() }
+                withContext(Dispatchers.IO) { context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(json) } }
+            }.onSuccess { snackbar.showSnackbar("Backup exported") }.onFailure { snackbar.showSnackbar("Could not export backup") }
+        }
+    }
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            runCatching { withContext(Dispatchers.IO) { context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: error("Unable to open file") } }
+                .onSuccess { importJson = it }.onFailure { snackbar.showSnackbar("Could not read backup") }
+        }
+    }
     val reminderPermissionRequested by vm.reminderPermissionAsked.collectAsStateWithLifecycle()
     val notificationPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     var childTasks by remember { mutableStateOf(emptyList<TaskEntity>()) }
@@ -334,6 +398,7 @@ class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao, 
             dismissButton = { TextButton(onClick = { showNotificationExplanation = false }) { Text("Later") } },
         )
         if (showBadDayConfirm) AlertDialog(onDismissRequest = { showBadDayConfirm = false }, title = { Text("Keep only the essentials today?") }, text = { Text("Other tasks will move to tomorrow. Nothing will be removed.") }, confirmButton = { TextButton(onClick = { vm.enableBadDay(); showBadDayConfirm = false }) { Text("Keep it gentle") } }, dismissButton = { TextButton(onClick = { showBadDayConfirm = false }) { Text("Not now") } })
+        importJson?.let { json -> AlertDialog(onDismissRequest = { importJson = null }, title = { Text("Replace this app’s data?") }, text = { Text("Importing this backup replaces tasks, routines, and settings on this device.") }, confirmButton = { TextButton(onClick = { scope.launch { runCatching { withContext(Dispatchers.IO) { vm.restoreBackup(json) } }.onSuccess { snackbar.showSnackbar("Backup imported") }.onFailure { snackbar.showSnackbar("Backup could not be imported") }; importJson = null }) { Text("Replace data") } }, dismissButton = { TextButton(onClick = { importJson = null }) { Text("Cancel") } }) }
         recoveryTask?.let { task -> AlertDialog(onDismissRequest = { recoveryTask = null }, title = { Text("Keeps moving") }, text = { Text("Would one small change make this task easier to approach?") }, confirmButton = { TextButton(onClick = { vm.recover(task, "smaller"); recoveryTask = null }) { Text("Make it smaller") } }, dismissButton = { Row { TextButton(onClick = { editing = task; recoveryTask = null }) { Text("Pick a fixed time") }; TextButton(onClick = { vm.recover(task, "drop"); recoveryTask = null }) { Text("Drop it") } } }) }
         if (showWeeklyReset) {
             val monday = LocalDate.now().with(java.time.DayOfWeek.MONDAY).minusWeeks(1).toEpochDay()
@@ -420,7 +485,23 @@ class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao, 
                     } else {
                     Spacer(Modifier.height(32.dp)); Text(selected, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Medium)
                     Spacer(Modifier.height(12.dp)); Text(when(selected) { "Plan" -> "Your week, at a glance."; "Routines" -> "Small steps that make your day easier."; else -> "Your progress, at your pace." }, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (selected == "Me") RewardsScreen(userStats) else {
+                    if (selected == "Me" && !settingsOpen) RewardsScreen(userStats, onSettings = { settingsOpen = true })
+                    else if (selected == "Me") SettingsScreen(
+                        settings = settings,
+                        notificationsAllowed = androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled(),
+                        exactAlarmsAllowed = android.os.Build.VERSION.SDK_INT < 31 || context.getSystemService(android.app.AlarmManager::class.java).canScheduleExactAlarms(),
+                        batteryOptimized = if (android.os.Build.VERSION.SDK_INT >= 23) !(context.getSystemService(android.os.PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName)) else false,
+                        onTheme = vm::setTheme,
+                        onAccent = vm::setAccent,
+                        onBuffer = vm::setBuffer,
+                        onReminderLead = vm::setReminderLead,
+                        onNotifications = { context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)) },
+                        onExactAlarm = { if (android.os.Build.VERSION.SDK_INT >= 31) context.startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, android.net.Uri.parse("package:${context.packageName}"))) },
+                        onBatterySettings = { context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) },
+                        onExport = { exportLauncher.launch("HabitOS-backup.json") },
+                        onImport = { importLauncher.launch(arrayOf("application/json")) },
+                        onBack = { settingsOpen = false },
+                    ) else {
                     Spacer(Modifier.height(14.dp)); if (selected == "Plan") {
                         val monday = selectedDay.with(java.time.DayOfWeek.MONDAY)
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.pointerInput(monday) {
