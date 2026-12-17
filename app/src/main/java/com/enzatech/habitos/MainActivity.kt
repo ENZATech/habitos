@@ -122,7 +122,8 @@ class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao, 
         val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
         if (!spoken.isNullOrBlank()) vm.add(spoken)
     }
-    val canSpeak = remember { SpeechRecognizer.isRecognitionAvailable(androidx.compose.ui.platform.LocalContext.current) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val canSpeak = remember(context) { SpeechRecognizer.isRecognitionAvailable(context) }
     val buffer by vm.bufferMultiplier.collectAsStateWithLifecycle()
     val focus by vm.activeFocus.collectAsStateWithLifecycle()
     var childTasks by remember { mutableStateOf(emptyList<TaskEntity>()) }
