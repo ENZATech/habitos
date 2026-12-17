@@ -102,7 +102,7 @@ class MainActivity : ComponentActivity() {
             val vm: HabitsViewModel = viewModel(factory = HabitsViewModel.factory(dao, app.container.database.focusDao(), app.container.settingsStore, app.container.database.routineDao(), app.container.reminderScheduler, app.container.statsStore, app.container.database))
             val appearance by app.container.settingsStore.settings.collectAsStateWithLifecycle(initialValue = AppSettings())
             val darkTheme = when (appearance.themeMode) { "DARK" -> true; "LIGHT" -> false; else -> androidx.compose.foundation.isSystemInDarkTheme() }
-            HabitOSTheme(darkTheme = darkTheme, accentKey = appearance.accentKey) { HabitRoot(vm, app.container) }
+            HabitOSTheme(darkTheme = darkTheme, accentKey = appearance.accentKey) { HabitRoot(vm, app) }
         }
     }
 }
@@ -398,7 +398,34 @@ class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao, 
             dismissButton = { TextButton(onClick = { showNotificationExplanation = false }) { Text("Later") } },
         )
         if (showBadDayConfirm) AlertDialog(onDismissRequest = { showBadDayConfirm = false }, title = { Text("Keep only the essentials today?") }, text = { Text("Other tasks will move to tomorrow. Nothing will be removed.") }, confirmButton = { TextButton(onClick = { vm.enableBadDay(); showBadDayConfirm = false }) { Text("Keep it gentle") } }, dismissButton = { TextButton(onClick = { showBadDayConfirm = false }) { Text("Not now") } })
-        importJson?.let { json -> AlertDialog(onDismissRequest = { importJson = null }, title = { Text("Replace this app’s data?") }, text = { Text("Importing this backup replaces tasks, routines, and settings on this device.") }, confirmButton = { TextButton(onClick = { scope.launch { runCatching { withContext(Dispatchers.IO) { vm.restoreBackup(json) } }.onSuccess { snackbar.showSnackbar("Backup imported") }.onFailure { snackbar.showSnackbar("Backup could not be imported") }; importJson = null }) { Text("Replace data") } }, dismissButton = { TextButton(onClick = { importJson = null }) { Text("Cancel") } }) }
+        importJson?.let { json ->
+            AlertDialog(
+                onDismissRequest = { importJson = null },
+                title = { Text("Replace this app’s data?") },
+                text = {
+                    Text("Importing this backup replaces tasks, routines, and settings on this device.")
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            scope.launch {
+                                runCatching {
+                                    withContext(Dispatchers.IO) { vm.restoreBackup(json) }
+                                }.onSuccess {
+                                    snackbar.showSnackbar("Backup imported")
+                                }.onFailure {
+                                    snackbar.showSnackbar("Backup could not be imported")
+                                }
+                                importJson = null
+                            }
+                        },
+                    ) { Text("Replace data") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { importJson = null }) { Text("Cancel") }
+                },
+            )
+        }
         recoveryTask?.let { task -> AlertDialog(onDismissRequest = { recoveryTask = null }, title = { Text("Keeps moving") }, text = { Text("Would one small change make this task easier to approach?") }, confirmButton = { TextButton(onClick = { vm.recover(task, "smaller"); recoveryTask = null }) { Text("Make it smaller") } }, dismissButton = { Row { TextButton(onClick = { editing = task; recoveryTask = null }) { Text("Pick a fixed time") }; TextButton(onClick = { vm.recover(task, "drop"); recoveryTask = null }) { Text("Drop it") } } }) }
         if (showWeeklyReset) {
             val monday = LocalDate.now().with(java.time.DayOfWeek.MONDAY).minusWeeks(1).toEpochDay()
