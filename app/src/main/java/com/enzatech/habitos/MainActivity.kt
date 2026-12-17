@@ -13,6 +13,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.input.pointer.pointerInput
@@ -95,6 +96,23 @@ class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao, 
     fun save(task: TaskEntity) { viewModelScope.launch { if (task.id == 0L) dao.insert(task) else dao.update(task) } }
     fun toggle(task: TaskEntity) { viewModelScope.launch { val done = task.status != TaskStatus.DONE; dao.update(task.copy(status = if (done) TaskStatus.DONE else TaskStatus.PLANNED, completedAtMillis = if (done) System.currentTimeMillis() else null)) } }
     fun moveDate(date: LocalDate) { selectedDay.value = date }
+    fun moveTomorrow(task: TaskEntity) { viewModelScope.launch { dao.update(task.copy(scheduledEpochDay = selectedDay.value.plusDays(1).toEpochDay())) } }
+    fun moveToNextFreeSlot(task: TaskEntity) {
+        viewModelScope.launch {
+            val date = selectedDay.value
+            val startBoundary = if (date == LocalDate.now()) maxOf(360, java.time.LocalTime.now().hour * 60 + java.time.LocalTime.now().minute) else 360
+            val occupied = allPlanned.value.filter { it.id != task.id && it.scheduledEpochDay == date.toEpochDay() && it.startMinute != null }
+                .sortedBy { it.startMinute }
+            var cursor = startBoundary
+            for (block in occupied) {
+                val blockStart = block.startMinute!!
+                if (blockStart - cursor >= task.durationMin) break
+                cursor = maxOf(cursor, blockStart + block.durationMin)
+            }
+            if (cursor + task.durationMin > 23 * 60) cursor = startBoundary
+            dao.update(task.copy(status = TaskStatus.PLANNED, scheduledEpochDay = date.toEpochDay(), startMinute = cursor))
+        }
+    }
     fun startFocus(task: TaskEntity) { viewModelScope.launch { val now = System.currentTimeMillis(); focusDao.insert(FocusSessionEntity(taskId = task.id, taskTitle = task.title, plannedMin = task.durationMin, endAtMillis = now + task.durationMin * 60_000L)) } }
     fun startBreak() { viewModelScope.launch { val now = System.currentTimeMillis(); focusDao.insert(FocusSessionEntity(taskId = null, taskTitle = "Take a short break", plannedMin = 5, endAtMillis = now + 300_000L)) } }
     fun pauseFocus(session: FocusSessionEntity) { viewModelScope.launch { focusDao.update(session.copy(status = FocusStatus.PAUSED, remainingMsWhenPaused = remaining(session))) } }
@@ -216,9 +234,36 @@ class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao, 
                     Spacer(Modifier.height(12.dp)); Text(when(selected) { "Plan" -> "Your week, at a glance."; "Routines" -> "Small steps that make your day easier."; else -> "Your progress, at your pace." }, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(14.dp)); if (selected == "Plan") {
                         val monday = selectedDay.with(java.time.DayOfWeek.MONDAY)
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { items((0..6).toList()) { offset -> val day = monday.plusDays(offset.toLong()); FilterChip(selectedDay == day, { vm.moveDate(day) }, label = { Text(day.format(DateTimeFormatter.ofPattern("EEE d"))) }) } }
-                        Spacer(Modifier.height(14.dp)); LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) { items(allPlanned.filter { it.scheduledEpochDay == selectedDay.toEpochDay() }, key = { it.id }) { TaskCard(it, { vm.toggle(it) }, "Done", { vm.toggle(it) }, { vm.star(it) }, { editing = it }) } }
-                        Button(onClick = { editing = TaskEntity(title = "", status = TaskStatus.PLANNED, scheduledEpochDay = selectedDay.toEpochDay()) }, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Schedule a task") }
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.pointerInput(monday) {
+                            var dragTotal = 0f
+                            detectHorizontalDragGestures(onHorizontalDrag = { _, delta -> dragTotal += delta }, onDragEnd = {
+                                if (kotlin.math.abs(dragTotal) > 60f) vm.moveDate(selectedDay.plusDays(if (dragTotal < 0) 7 else -7))
+                                dragTotal = 0f
+                            })
+                        }) { items((0..6).toList()) { offset ->
+                            val day = monday.plusDays(offset.toLong())
+                            val hasTasks = allPlanned.any { it.scheduledEpochDay == day.toEpochDay() }
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                FilterChip(selectedDay == day, { vm.moveDate(day) }, label = { Text(day.format(DateTimeFormatter.ofPattern("EEE d"))) })
+                                if (hasTasks) Text("•", color = Indigo, style = MaterialTheme.typography.labelLarge)
+                            }
+                        } }
+                        Spacer(Modifier.height(10.dp))
+                        val dayTasks = allPlanned.filter { it.scheduledEpochDay == selectedDay.toEpochDay() }
+                        val timedTasks = dayTasks.filter { it.startMinute != null }
+                        if (timedTasks.isNotEmpty()) TodayTimeline(
+                            timedTasks, onTask = { editing = it },
+                            onMoveTomorrow = vm::moveTomorrow,
+                            onMoveNextFree = vm::moveToNextFreeSlot,
+                        )
+                        val unscheduled = dayTasks.filter { it.startMinute == null }
+                        if (unscheduled.isNotEmpty()) {
+                            Spacer(Modifier.height(12.dp)); Text("UNSCHEDULED", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            unscheduled.forEach { PlannerTaskCard(it, { editing = it }, { vm.moveTomorrow(it) }, { vm.moveToNextFreeSlot(it) }) }
+                        }
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                            FloatingActionButton(onClick = { editing = TaskEntity(title = "", status = TaskStatus.PLANNED, scheduledEpochDay = selectedDay.toEpochDay()) }) { Text("Schedule") }
+                        }
                     }
                     if (selected == "Me") Text("Your data stays on this device.")
                 }
@@ -240,10 +285,16 @@ class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao, 
     }
 }
 
-@Composable private fun TodayTimeline(tasks: List<TaskEntity>, onTask: (TaskEntity) -> Unit) {
+@Composable private fun TodayTimeline(
+    tasks: List<TaskEntity>,
+    onTask: (TaskEntity) -> Unit,
+    onMoveTomorrow: ((TaskEntity) -> Unit)? = null,
+    onMoveNextFree: ((TaskEntity) -> Unit)? = null,
+) {
     val scroll = rememberScrollState()
     val density = androidx.compose.ui.platform.LocalDensity.current
     val outline = MaterialTheme.colorScheme.outline
+    var menuTask by remember { mutableStateOf<TaskEntity?>(null) }
     var minuteNow by remember { mutableIntStateOf(java.time.LocalTime.now().hour * 60 + java.time.LocalTime.now().minute) }
     LaunchedEffect(Unit) {
         val start = java.time.LocalTime.now().hour * 60 + java.time.LocalTime.now().minute
@@ -251,7 +302,7 @@ class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao, 
         while (true) { minuteNow = java.time.LocalTime.now().hour * 60 + java.time.LocalTime.now().minute; delay(60_000) }
     }
     Column(Modifier.fillMaxWidth().height(440.dp).verticalScroll(scroll)) {
-        Box(Modifier.fillMaxWidth().height(1088.dp)) {
+        BoxWithConstraints(Modifier.fillMaxWidth().height(1088.dp)) {
             for (hour in 6..23) {
                 val y = (hour - 6) * 64
                 Row(Modifier.offset(y = y.dp).height(64.dp), verticalAlignment = Alignment.Top) {
@@ -259,19 +310,50 @@ class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao, 
                     Column(Modifier.weight(1f)) { androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(1.dp)) { drawLine(outline, androidx.compose.ui.geometry.Offset.Zero, androidx.compose.ui.geometry.Offset(size.width, 0f), 1.dp.toPx()) } }
                 }
             }
-            tasks.filter { it.startMinute != null && it.status == TaskStatus.PLANNED }.forEach { task ->
+            val blocks = tasks.filter { it.startMinute != null && it.status == TaskStatus.PLANNED }.sortedBy { it.startMinute }
+            val laneEnds = mutableListOf<Int>()
+            val laneById = mutableMapOf<Long, Int>()
+            blocks.forEach { block ->
+                val start = block.startMinute!!
+                val lane = laneEnds.indexOfFirst { it <= start }.let { if (it < 0) laneEnds.size else it }
+                if (lane == laneEnds.size) laneEnds.add(start + block.durationMin) else laneEnds[lane] = start + block.durationMin
+                laneById[block.id] = lane
+            }
+            val lanes = laneEnds.size.coerceAtLeast(1)
+            blocks.forEach { task ->
                 val minute = task.startMinute!!.coerceIn(360, 1380)
                 val y = ((minute - 360) * 64f / 60f).dp
                 val height = (task.durationMin * 64f / 60f).coerceAtLeast(34f).dp
+                val lane = laneById[task.id] ?: 0
+                val blockWidth = (maxWidth - 58.dp - 8.dp) / lanes
                 val accent = when (task.area) { "Study" -> Color(0xFF7C9BE8); "Health" -> Color(0xFF4FAE87); "Social" -> Color(0xFFE58AA8); "Rest" -> Color(0xFF5DB5B0); "Chores" -> Color(0xFF9A93D6); "Fun" -> Color(0xFFE9A93B); else -> Indigo }
-                Card(Modifier.offset(x = 58.dp, y = y).fillMaxWidth().padding(end = 8.dp).height(height).pointerInput(task.id) { detectTapGestures(onTap = { onTask(task) }) }, colors = CardDefaults.cardColors(containerColor = accent.copy(alpha = .2f)), border = androidx.compose.foundation.BorderStroke(1.dp, accent)) {
-                    Column(Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) { Text(task.title, style = MaterialTheme.typography.titleSmall, maxLines = 1); Text("%02d:%02d · %d min".format(minute / 60, minute % 60, task.durationMin), style = MaterialTheme.typography.labelMedium) }
+                Box(Modifier.offset(x = 58.dp + blockWidth * lane, y = y)) {
+                    Card(Modifier.width(blockWidth).height(height).combinedClickable(onClick = { onTask(task) }, onLongClick = { if (onMoveTomorrow != null) menuTask = task }), colors = CardDefaults.cardColors(containerColor = accent.copy(alpha = .2f)), border = androidx.compose.foundation.BorderStroke(1.dp, accent)) {
+                        Column(Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) { Text(task.title, style = MaterialTheme.typography.titleSmall, maxLines = 1); Text("%02d:%02d · %d min".format(minute / 60, minute % 60, task.durationMin), style = MaterialTheme.typography.labelMedium) }
+                    }
+                    DropdownMenu(expanded = menuTask?.id == task.id, onDismissRequest = { menuTask = null }) {
+                        DropdownMenuItem(text = { Text("Move to tomorrow") }, onClick = { menuTask = null; onMoveTomorrow?.invoke(task) })
+                        DropdownMenuItem(text = { Text("Move to next free slot") }, onClick = { menuTask = null; onMoveNextFree?.invoke(task) })
+                    }
                 }
             }
             if (minuteNow in 360..1380) {
                 val nowY = ((minuteNow - 360) * 64f / 60f).dp
                 androidx.compose.foundation.Canvas(Modifier.offset(y = nowY).fillMaxWidth().height(2.dp)) { drawLine(Color(0xFFE8694F), androidx.compose.ui.geometry.Offset(54.dp.toPx(), 0f), androidx.compose.ui.geometry.Offset(size.width, 0f), 2.dp.toPx()) }
             }
+        }
+    }
+}
+
+@Composable private fun PlannerTaskCard(task: TaskEntity, onEdit: () -> Unit, onTomorrow: () -> Unit, onNextFree: () -> Unit) {
+    var menuOpen by remember(task.id) { mutableStateOf(false) }
+    Box {
+        Card(Modifier.fillMaxWidth().padding(top = 8.dp).combinedClickable(onClick = onEdit, onLongClick = { menuOpen = true }), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline)) {
+            Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) { Text(task.title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium); Text("${task.durationMin} min", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        }
+        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+            DropdownMenuItem(text = { Text("Move to tomorrow") }, onClick = { menuOpen = false; onTomorrow() })
+            DropdownMenuItem(text = { Text("Move to next free slot") }, onClick = { menuOpen = false; onNextFree() })
         }
     }
 }
