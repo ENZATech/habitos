@@ -16,6 +16,7 @@ interface TaskDao {
     @Query("SELECT * FROM tasks WHERE status = 'PLANNED' AND scheduledEpochDay < :day") suspend fun overduePlanned(day: Long): List<TaskEntity>
     @Query("SELECT * FROM tasks WHERE scheduledEpochDay = :day AND status IN ('PLANNED','DONE') ORDER BY startMinute IS NULL, startMinute") suspend fun tasksForDay(day: Long): List<TaskEntity>
     @Query("SELECT * FROM tasks WHERE scheduledEpochDay >= :startDay AND scheduledEpochDay < :endDay AND status = 'DONE'") suspend fun doneBetween(startDay: Long, endDay: Long): List<TaskEntity>
+    @Query("SELECT COUNT(*) FROM tasks WHERE status = 'DONE'") suspend fun completedCount(): Int
     @Query("SELECT * FROM tasks WHERE status = 'PLANNED' AND scheduledEpochDay >= :startDay AND scheduledEpochDay < :endDay ORDER BY scheduledEpochDay, startMinute") suspend fun plannedBetween(startDay: Long, endDay: Long): List<TaskEntity>
     @Query("SELECT * FROM tasks WHERE status = 'PLANNED' AND reminderEnabled = 1 AND scheduledEpochDay IS NOT NULL AND startMinute IS NOT NULL") suspend fun reminderTasks(): List<TaskEntity>
     @Query("SELECT * FROM tasks WHERE status = 'PLANNED' AND scheduledEpochDay < :day ORDER BY scheduledEpochDay") fun openBefore(day: Long): Flow<List<TaskEntity>>
@@ -54,5 +55,6 @@ interface RoutineDao {
     @Query("DELETE FROM routine_steps WHERE id = :id") suspend fun deleteStep(id: Long)
     @Query("DELETE FROM routine_steps WHERE routineId = :routineId") suspend fun deleteSteps(routineId: Long)
     @Query("SELECT * FROM routine_logs WHERE routineId = :routineId AND epochDay = :day LIMIT 1") suspend fun log(routineId: Long, day: Long): RoutineLogEntity?
+    @Query("SELECT COUNT(*) FROM routine_logs WHERE finished = 1") suspend fun finishedCount(): Int
     @Insert(onConflict = androidx.room.OnConflictStrategy.REPLACE) suspend fun putLog(log: RoutineLogEntity)
 }

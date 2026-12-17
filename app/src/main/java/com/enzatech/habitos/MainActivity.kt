@@ -60,8 +60,12 @@ import com.enzatech.habitos.data.db.RoutineWithSteps
 import com.enzatech.habitos.ui.routines.RoutineEditor
 import com.enzatech.habitos.ui.routines.RoutinesScreen
 import com.enzatech.habitos.ui.routines.RoutineRunScreen
+import com.enzatech.habitos.ui.rewards.RewardsScreen
 import com.enzatech.habitos.data.prefs.SettingsStore
 import com.enzatech.habitos.data.prefs.StatsStore
+import com.enzatech.habitos.domain.StreakCalculator
+import com.enzatech.habitos.domain.StreakState
+import com.enzatech.habitos.domain.XpCalculator
 import com.enzatech.habitos.domain.selectBadDayTasks
 import com.enzatech.habitos.notifications.ReminderScheduler
 import com.enzatech.habitos.ui.theme.HabitOSTheme
@@ -106,11 +110,14 @@ class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao, 
     val routineRun = MutableStateFlow<RoutineRunState?>(null)
     val badDayEpoch = statsStore.stats.map { it.badDayEpochDay }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
     val weeklyDoneCount = MutableStateFlow(0)
+    val stats = statsStore.stats.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), com.enzatech.habitos.data.prefs.UserStats())
+    val freshStartMessage = MutableStateFlow(false)
+    val big3Celebration = MutableStateFlow(0)
     fun subtasks(parentId: Long): Flow<List<TaskEntity>> = dao.subtasks(parentId)
     fun add(title: String) { if (title.isNotBlank()) viewModelScope.launch { dao.insert(TaskEntity(title = title.trim())) } }
     fun plan(task: TaskEntity, date: LocalDate = selectedDay.value) { viewModelScope.launch { val updated = task.copy(status = TaskStatus.PLANNED, scheduledEpochDay = date.toEpochDay()); dao.update(updated); reminderScheduler.scheduleFor(updated, settingsStore.settings.first().reminderLeadMin) } }
     fun save(task: TaskEntity) { viewModelScope.launch { val id = if (task.id == 0L) dao.insert(task) else task.id.also { dao.update(task) }; reminderScheduler.scheduleFor(if (task.id == 0L) task.copy(id = id) else task, settingsStore.settings.first().reminderLeadMin) } }
-    fun toggle(task: TaskEntity) { viewModelScope.launch { val done = task.status != TaskStatus.DONE; dao.update(task.copy(status = if (done) TaskStatus.DONE else TaskStatus.PLANNED, completedAtMillis = if (done) System.currentTimeMillis() else null)) } }
+    fun toggle(task: TaskEntity) { viewModelScope.launch { val done = task.status != TaskStatus.DONE; dao.update(task.copy(status = if (done) TaskStatus.DONE else TaskStatus.PLANNED, completedAtMillis = if (done) System.currentTimeMillis() else null)); if (done) { awardSuccess(XpCalculator.taskDone(task.isBig3)); if (task.isBig3) big3Celebration.value++ } } }
     fun moveDate(date: LocalDate) { selectedDay.value = date }
     fun moveTomorrow(task: TaskEntity) { viewModelScope.launch { dao.update(task.copy(scheduledEpochDay = selectedDay.value.plusDays(1).toEpochDay())) } }
     fun moveToNextFreeSlot(task: TaskEntity) {
@@ -140,8 +147,13 @@ class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao, 
     fun pauseFocus(session: FocusSessionEntity) { viewModelScope.launch { focusDao.update(session.copy(status = FocusStatus.PAUSED, remainingMsWhenPaused = remaining(session))) } }
     fun resumeFocus(session: FocusSessionEntity) { viewModelScope.launch { focusDao.update(session.copy(status = FocusStatus.RUNNING, endAtMillis = System.currentTimeMillis() + (session.remainingMsWhenPaused ?: 0), remainingMsWhenPaused = null)) } }
     fun extendFocus(session: FocusSessionEntity) { viewModelScope.launch { focusDao.update(session.copy(status = FocusStatus.RUNNING, endAtMillis = System.currentTimeMillis() + remaining(session) + 300_000, remainingMsWhenPaused = null)) } }
-    fun finishFocus(session: FocusSessionEntity, done: Boolean) { viewModelScope.launch { focusDao.update(session.copy(status = if (done) FocusStatus.DONE else FocusStatus.ABANDONED)); if (done) reminderScheduler.notifyFocusFinished(session.id, session.taskTitle); if (done && session.taskId != null) dao.getById(session.taskId)?.let { dao.update(it.copy(status = TaskStatus.DONE, completedAtMillis = System.currentTimeMillis())) } } }
-    fun expireFocus(session: FocusSessionEntity) { viewModelScope.launch { focusDao.update(session.copy(status = FocusStatus.DONE, remainingMsWhenPaused = 0)); reminderScheduler.notifyFocusFinished(session.id, session.taskTitle) } }
+    fun finishFocus(session: FocusSessionEntity, done: Boolean) { viewModelScope.launch { focusDao.update(session.copy(status = if (done) FocusStatus.DONE else FocusStatus.ABANDONED)); if (done && session.status != FocusStatus.DONE) {
+        val task = session.taskId?.let { dao.getById(it) }
+        if (task != null) dao.update(task.copy(status = TaskStatus.DONE, completedAtMillis = System.currentTimeMillis()))
+        awardSuccess(XpCalculator.focusFinished() + if (task != null) XpCalculator.taskDone(task.isBig3) else 0, countsAsSuccess = task != null)
+        if (task?.isBig3 == true) big3Celebration.value++
+    }; if (done) reminderScheduler.notifyFocusFinished(session.id, session.taskTitle) } }
+    fun expireFocus(session: FocusSessionEntity) { viewModelScope.launch { focusDao.update(session.copy(status = FocusStatus.DONE, remainingMsWhenPaused = 0)); if (session.status != FocusStatus.DONE) awardSuccess(XpCalculator.focusFinished(), countsAsSuccess = false); reminderScheduler.notifyFocusFinished(session.id, session.taskTitle) } }
     fun makeSmaller(session: FocusSessionEntity, title: String, minutes: Int) {
         if (title.isBlank()) return
         viewModelScope.launch {
@@ -184,7 +196,9 @@ class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao, 
         val ids = if (back) run.completedIds - (ordered.takeWhile { it.id != current.id }.lastOrNull()?.id ?: current.id) else run.completedIds + current.id
         val done = ids.containsAll(ordered.map { it.id })
         val day = LocalDate.now().toEpochDay()
+        val wasFinished = routineDao.log(run.routine.routine.id, day)?.finished == true
         routineDao.putLog(RoutineLogEntity(routineId = run.routine.routine.id, epochDay = day, completedStepIds = ids.joinToString(","), finished = done))
+        if (done && !wasFinished) awardSuccess(XpCalculator.routineFinished(), routine = true)
         routineRun.value = run.copy(completedIds = ids, startedAtMillis = System.currentTimeMillis())
     } }
     fun finishRoutine() { routineRun.value = null }
@@ -210,6 +224,29 @@ class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao, 
         weeklyDoneCount.value = dao.doneBetween(monday - 7, monday).size
     } }
     fun keepNextWeek(task: TaskEntity) { viewModelScope.launch { dao.update(task.copy(scheduledEpochDay = (task.scheduledEpochDay ?: LocalDate.now().toEpochDay()) + 7)) } }
+    private suspend fun awardSuccess(xp: Int, routine: Boolean = false, countsAsSuccess: Boolean = true) {
+        val day = LocalDate.now()
+        val completed = dao.completedCount()
+        val focusCount = focusDao.completedCount()
+        val routineCount = routineDao.finishedCount()
+        var fresh = false
+        statsStore.update { current ->
+            val streakUpdate = if (countsAsSuccess) StreakCalculator.recordSuccess(StreakState(current.streak, current.freezeTokens, current.lastSuccessEpochDay), day)
+                else com.enzatech.habitos.domain.StreakUpdate(StreakState(current.streak, current.freezeTokens, current.lastSuccessEpochDay), false)
+            fresh = streakUpdate.freshStart
+            val achievements = current.achievements.toMutableSet()
+            if (completed > 0) achievements += "first_task"
+            if (focusCount >= 3) achievements += "three_focus_sessions"
+            if (streakUpdate.state.streak >= 7) achievements += "seven_day_streak"
+            if (routineCount > 0 || routine) achievements += "first_routine"
+            if (completed >= 20) achievements += "twenty_tasks"
+            current.copy(xp = current.xp + xp, streak = streakUpdate.state.streak, freezeTokens = streakUpdate.state.freezeTokens,
+                lastSuccessEpochDay = streakUpdate.state.lastSuccessEpochDay, achievements = achievements,
+                successfulEpochDays = if (countsAsSuccess) current.successfulEpochDays + day.toEpochDay() else current.successfulEpochDays)
+        }
+        if (fresh) freshStartMessage.value = true
+    }
+    fun clearFreshStartMessage() { freshStartMessage.value = false }
     fun select(value: String) { tab.value = value }
     companion object {
         fun factory(dao: TaskDao, focusDao: FocusDao, settingsStore: SettingsStore, routineDao: RoutineDao, reminderScheduler: ReminderScheduler, statsStore: StatsStore) = object : ViewModelProvider.Factory {
@@ -251,6 +288,10 @@ class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao, 
     var recoveryTask by remember { mutableStateOf<TaskEntity?>(null) }
     val badDayEpoch by vm.badDayEpoch.collectAsStateWithLifecycle()
     val weeklyDoneCount by vm.weeklyDoneCount.collectAsStateWithLifecycle()
+    val userStats by vm.stats.collectAsStateWithLifecycle()
+    val freshStart by vm.freshStartMessage.collectAsStateWithLifecycle()
+    val celebrationCount by vm.big3Celebration.collectAsStateWithLifecycle()
+    var celebrateBig3 by remember { mutableStateOf(false) }
     val reminderPermissionRequested by vm.reminderPermissionAsked.collectAsStateWithLifecycle()
     val notificationPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     var childTasks by remember { mutableStateOf(emptyList<TaskEntity>()) }
@@ -304,6 +345,8 @@ class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao, 
             }, confirmButton = { TextButton(onClick = { vm.moveDate(LocalDate.now().with(java.time.DayOfWeek.MONDAY).plusWeeks(1)); vm.select("Plan"); showWeeklyReset = false }) { Text("Pick Big 3 for Monday") } }, dismissButton = { TextButton(onClick = { showWeeklyReset = false }) { Text("Done") } })
         }
         LaunchedEffect(tooManyBig3) { if (tooManyBig3) { snackbar.showSnackbar("Pick the 3 that matter most"); vm.clearBigThreeMessage() } }
+        LaunchedEffect(freshStart) { if (freshStart) { snackbar.showSnackbar("Fresh start. Day 1 is today."); vm.clearFreshStartMessage() } }
+        LaunchedEffect(celebrationCount) { if (celebrationCount > 0) { celebrateBig3 = true; delay(800); celebrateBig3 = false } }
         editing?.let { task -> TaskEditor(task, childTasks, buffer, onAddSubtask = { vm.addSubtask(task.id, it) }, onDeleteSubtask = vm::deleteSubtask, onDismiss = { editing = null }, onSave = { saved -> vm.save(saved); if (saved.reminderEnabled && saved.startMinute != null && saved.scheduledEpochDay != null && android.os.Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED && !reminderPermissionRequested) { vm.markReminderPermissionAsked(); showNotificationExplanation = true }; editing = null }) }
         if (showNewRoutine || editingRoutine != null) RoutineEditor(editingRoutine, onDismiss = { showNewRoutine = false; editingRoutine = null }, onSave = { routine, steps -> vm.saveRoutine(routine, steps); showNewRoutine = false; editingRoutine = null })
         if (routineRun != null) {
@@ -332,6 +375,8 @@ class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao, 
                     val planned = tasks.filter { it.status == TaskStatus.PLANNED }
                     val big = planned.filter { it.isBig3 }.take(3)
                     if (big.isNotEmpty()) { Text("YOUR BIG 3", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant); Spacer(Modifier.height(8.dp)); big.forEach { TaskCard(it, { vm.startFocus(it) }, "Start", { vm.toggle(it) }, { vm.star(it) }, { editing = it }) }; Spacer(Modifier.height(14.dp)) }
+                    if (celebrateBig3) CelebrationBanner()
+                    if (tasks.isNotEmpty() && tasks.all { it.status == TaskStatus.DONE }) Text("All done for today. Take a moment to enjoy it.", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (badDayEpoch == selectedDay.toEpochDay()) Text("Gentle day on. Finishing one thing counts.", Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
                         else TextButton(onClick = { showBadDayConfirm = true }) { Text("Rough day?") }
@@ -374,6 +419,7 @@ class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao, 
                     } else {
                     Spacer(Modifier.height(32.dp)); Text(selected, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Medium)
                     Spacer(Modifier.height(12.dp)); Text(when(selected) { "Plan" -> "Your week, at a glance."; "Routines" -> "Small steps that make your day easier."; else -> "Your progress, at your pace." }, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (selected == "Me") RewardsScreen(userStats) else {
                     Spacer(Modifier.height(14.dp)); if (selected == "Plan") {
                         val monday = selectedDay.with(java.time.DayOfWeek.MONDAY)
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.pointerInput(monday) {
@@ -407,7 +453,7 @@ class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao, 
                             FloatingActionButton(onClick = { editing = TaskEntity(title = "", status = TaskStatus.PLANNED, scheduledEpochDay = selectedDay.toEpochDay()) }) { Text("Schedule") }
                         }
                     }
-                    if (selected == "Me") Text("Your data stays on this device.")
+                    }
                     }
                 }
             }
@@ -530,6 +576,29 @@ class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao, 
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
+@Composable private fun CelebrationBanner() {
+    var progress by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(Unit) {
+        val start = System.currentTimeMillis()
+        while (System.currentTimeMillis() - start < 800) {
+            progress = ((System.currentTimeMillis() - start) / 800f).coerceIn(0f, 1f)
+            delay(16)
+        }
+    }
+    Box(Modifier.fillMaxWidth().height(52.dp), contentAlignment = Alignment.Center) {
+        ComposeCanvas(Modifier.fillMaxSize()) {
+            val colors = listOf(Color(0xFF4F5FC9), Color(0xFF4FAE87), Color(0xFFE9A93B), Color(0xFF5DB5B0))
+            repeat(24) { index ->
+                val x = size.width * ((index * 37 % 97) / 100f)
+                val drift = (index % 2 * 2 - 1) * size.width * .08f * progress
+                val y = size.height * progress * ((index * 13 % 80) / 100f + .2f)
+                drawCircle(colors[index % colors.size].copy(alpha = 1f - progress), 3.dp.toPx(), androidx.compose.ui.geometry.Offset(x + drift, y))
+            }
+        }
+        Text("Nice work!", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleMedium)
+    }
+}
+
 @Composable private fun FocusOverlay(session: FocusSessionEntity, vm: HabitsViewModel, onExit: () -> Unit) {
     val view = androidx.compose.ui.platform.LocalView.current
     DisposableEffect(session.id) {
