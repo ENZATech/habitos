@@ -32,6 +32,8 @@ import com.enzatech.habitos.data.db.TaskDao
 import com.enzatech.habitos.data.db.TaskEntity
 import com.enzatech.habitos.data.db.FocusDao
 import com.enzatech.habitos.data.db.FocusSessionEntity
+import com.enzatech.habitos.data.db.FocusStatus
+import com.enzatech.habitos.data.db.TaskStatus
 import com.enzatech.habitos.ui.theme.HabitOSTheme
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -64,17 +66,17 @@ class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao) 
     val activeFocus = focusDao.active().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
     val tab = MutableStateFlow("Today")
     fun add(title: String) { if (title.isNotBlank()) viewModelScope.launch { dao.insert(TaskEntity(title = title.trim())) } }
-    fun plan(task: TaskEntity, date: LocalDate = selectedDay.value) { viewModelScope.launch { dao.update(task.copy(status = "PLANNED", scheduledEpochDay = date.toEpochDay())) } }
+    fun plan(task: TaskEntity, date: LocalDate = selectedDay.value) { viewModelScope.launch { dao.update(task.copy(status = TaskStatus.PLANNED, scheduledEpochDay = date.toEpochDay())) } }
     fun save(task: TaskEntity) { viewModelScope.launch { if (task.id == 0L) dao.insert(task) else dao.update(task) } }
-    fun toggle(task: TaskEntity) { viewModelScope.launch { val done = task.status != "DONE"; dao.update(task.copy(status = if (done) "DONE" else "PLANNED", completedAtMillis = if (done) System.currentTimeMillis() else null)) } }
+    fun toggle(task: TaskEntity) { viewModelScope.launch { val done = task.status != TaskStatus.DONE; dao.update(task.copy(status = if (done) TaskStatus.DONE else TaskStatus.PLANNED, completedAtMillis = if (done) System.currentTimeMillis() else null)) } }
     fun moveDate(date: LocalDate) { selectedDay.value = date }
     fun startFocus(task: TaskEntity) { viewModelScope.launch { val now = System.currentTimeMillis(); focusDao.insert(FocusSessionEntity(taskId = task.id, taskTitle = task.title, plannedMin = task.durationMin, endAtMillis = now + task.durationMin * 60_000L)) } }
     fun startBreak() { viewModelScope.launch { val now = System.currentTimeMillis(); focusDao.insert(FocusSessionEntity(taskId = null, taskTitle = "Take a short break", plannedMin = 5, endAtMillis = now + 300_000L)) } }
-    fun pauseFocus(session: FocusSessionEntity) { viewModelScope.launch { focusDao.update(session.copy(status = "PAUSED", remainingMsWhenPaused = remaining(session))) } }
-    fun resumeFocus(session: FocusSessionEntity) { viewModelScope.launch { focusDao.update(session.copy(status = "RUNNING", endAtMillis = System.currentTimeMillis() + (session.remainingMsWhenPaused ?: 0), remainingMsWhenPaused = null)) } }
-    fun extendFocus(session: FocusSessionEntity) { viewModelScope.launch { focusDao.update(session.copy(status = "RUNNING", endAtMillis = System.currentTimeMillis() + remaining(session) + 300_000, remainingMsWhenPaused = null)) } }
-    fun finishFocus(session: FocusSessionEntity, done: Boolean) { viewModelScope.launch { focusDao.update(session.copy(status = if (done) "DONE" else "ABANDONED")); if (done && session.taskId != null) dao.update(TaskEntity(id = session.taskId, title = session.taskTitle, status = "DONE", completedAtMillis = System.currentTimeMillis())) } }
-    private fun remaining(session: FocusSessionEntity) = if (session.status == "PAUSED") session.remainingMsWhenPaused ?: 0L else (session.endAtMillis - System.currentTimeMillis()).coerceAtLeast(0L)
+    fun pauseFocus(session: FocusSessionEntity) { viewModelScope.launch { focusDao.update(session.copy(status = FocusStatus.PAUSED, remainingMsWhenPaused = remaining(session))) } }
+    fun resumeFocus(session: FocusSessionEntity) { viewModelScope.launch { focusDao.update(session.copy(status = FocusStatus.RUNNING, endAtMillis = System.currentTimeMillis() + (session.remainingMsWhenPaused ?: 0), remainingMsWhenPaused = null)) } }
+    fun extendFocus(session: FocusSessionEntity) { viewModelScope.launch { focusDao.update(session.copy(status = FocusStatus.RUNNING, endAtMillis = System.currentTimeMillis() + remaining(session) + 300_000, remainingMsWhenPaused = null)) } }
+    fun finishFocus(session: FocusSessionEntity, done: Boolean) { viewModelScope.launch { focusDao.update(session.copy(status = if (done) FocusStatus.DONE else FocusStatus.ABANDONED)); if (done && session.taskId != null) dao.update(TaskEntity(id = session.taskId, title = session.taskTitle, status = TaskStatus.DONE, completedAtMillis = System.currentTimeMillis())) } }
+    private fun remaining(session: FocusSessionEntity) = if (session.status == FocusStatus.PAUSED) session.remainingMsWhenPaused ?: 0L else (session.endAtMillis - System.currentTimeMillis()).coerceAtLeast(0L)
     fun star(task: TaskEntity) { viewModelScope.launch {
         val starred = tasks.value.count { it.isBig3 }
         if (task.isBig3 || starred < 3) dao.update(task.copy(isBig3 = !task.isBig3))
@@ -122,16 +124,16 @@ class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao) 
                     Spacer(Modifier.height(28.dp)); Text(selectedDay.format(DateTimeFormatter.ofPattern("EEEE, MMM d")), color = Indigo, style = MaterialTheme.typography.titleMedium)
                     Text("Make today doable.", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Medium)
                     Spacer(Modifier.height(20.dp))
-                    val done = tasks.count { it.status == "DONE" }
+                    val done = tasks.count { it.status == TaskStatus.DONE }
                     Text("$done of ${tasks.size} done", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     LinearProgressIndicator(progress = { if (tasks.isEmpty()) 0f else done.toFloat() / tasks.size }, Modifier.fillMaxWidth().padding(top = 8.dp), color = Color(0xFF4FAE87), trackColor = Color(0xFFE6E2D8))
                     Spacer(Modifier.height(22.dp))
-                    val big = tasks.filter { it.isBig3 && it.status == "PLANNED" }
+                    val big = tasks.filter { it.isBig3 && it.status == TaskStatus.PLANNED }
                     if (big.isNotEmpty()) { Text("YOUR BIG 3", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant); Spacer(Modifier.height(8.dp)); big.forEach { TaskCard(it, { vm.startFocus(it) }, "Start", { vm.toggle(it) }, { vm.star(it) }, { editing = it }) }; Spacer(Modifier.height(14.dp)) }
                     Text("NOW / NEXT", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(8.dp))
                     if (tasks.isEmpty()) EmptyToday { vm.select("Inbox") } else LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        items(tasks.filter { !it.isBig3 && it.status == "PLANNED" }, key = { it.id }) { task -> TaskCard(task, { vm.startFocus(task) }, "Start", { vm.toggle(task) }, { vm.star(task) }, { editing = task }) }
+                        items(tasks.filter { !it.isBig3 && it.status == TaskStatus.PLANNED }, key = { it.id }) { task -> TaskCard(task, { vm.startFocus(task) }, "Start", { vm.toggle(task) }, { vm.star(task) }, { editing = task }) }
                     }
                     if (tasks.isNotEmpty() && tasks.count { it.isBig3 } < 3) TextButton(onClick = { vm.select("Inbox") }) { Text("+ Pick from Inbox") }
                 }
@@ -142,7 +144,7 @@ class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao) 
                         val monday = selectedDay.with(java.time.DayOfWeek.MONDAY)
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { items((0..6).toList()) { offset -> val day = monday.plusDays(offset.toLong()); FilterChip(selectedDay == day, { vm.moveDate(day) }, label = { Text(day.format(DateTimeFormatter.ofPattern("EEE d"))) }) } }
                         Spacer(Modifier.height(14.dp)); LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) { items(allPlanned.filter { it.scheduledEpochDay == selectedDay.toEpochDay() }, key = { it.id }) { TaskCard(it, { vm.toggle(it) }, "Done", { vm.toggle(it) }, { vm.star(it) }, { editing = it }) } }
-                        Button(onClick = { editing = TaskEntity(title = "", status = "PLANNED", scheduledEpochDay = selectedDay.toEpochDay()) }, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Schedule a task") }
+                        Button(onClick = { editing = TaskEntity(title = "", status = TaskStatus.PLANNED, scheduledEpochDay = selectedDay.toEpochDay()) }, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Schedule a task") }
                     }
                     if (selected == "Me") Text("Your data stays on this device.")
                 }
@@ -154,7 +156,7 @@ class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao) 
 @Composable private fun TaskCard(task: TaskEntity, onAction: () -> Unit, action: String, onDone: () -> Unit, onStar: () -> Unit, onEdit: () -> Unit) {
     Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = Color.White), border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFD9D5CA))) {
         Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(checked = task.status == "DONE", onCheckedChange = { onDone() })
+            Checkbox(checked = task.status == TaskStatus.DONE, onCheckedChange = { onDone() })
             Column(Modifier.weight(1f)) { TextButton(onClick = onEdit, contentPadding = PaddingValues(0.dp)) { Text(task.title, style = MaterialTheme.typography.titleMedium, color = Ink) }; Text("${task.durationMin} min${task.startMinute?.let { " · %02d:%02d".format(it / 60, it % 60) } ?: ""}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             TextButton(onClick = onStar) { Text(if (task.isBig3) "★" else "☆") }
             TextButton(onClick = onAction) { Text(action) }
@@ -175,9 +177,9 @@ class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao) 
 @Composable private fun FocusOverlay(session: FocusSessionEntity, vm: HabitsViewModel) {
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(session.id, session.status, session.endAtMillis, session.remainingMsWhenPaused) {
-        while (true) { now = System.currentTimeMillis(); if (session.status == "RUNNING" && now >= session.endAtMillis) { vm.finishFocus(session, false); break }; delay(500) }
+        while (true) { now = System.currentTimeMillis(); if (session.status == FocusStatus.RUNNING && now >= session.endAtMillis) { vm.finishFocus(session, false); break }; delay(500) }
     }
-    val left = if (session.status == "PAUSED") session.remainingMsWhenPaused ?: 0 else (session.endAtMillis - now).coerceAtLeast(0)
+    val left = if (session.status == FocusStatus.PAUSED) session.remainingMsWhenPaused ?: 0 else (session.endAtMillis - now).coerceAtLeast(0)
     val total = session.plannedMin.coerceAtLeast(1) * 60_000L
     val fraction = (left.toFloat() / total).coerceIn(0f, 1f)
     Surface(Modifier.fillMaxSize(), color = Canvas, tonalElevation = 8.dp) {
@@ -191,7 +193,7 @@ class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao) 
             }
             Text("of ${session.plannedMin} min", color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(28.dp))
-            Button(onClick = { if (session.status == "PAUSED") vm.resumeFocus(session) else vm.pauseFocus(session) }, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text(if (session.status == "PAUSED") "Resume" else "Pause") }
+            Button(onClick = { if (session.status == FocusStatus.PAUSED) vm.resumeFocus(session) else vm.pauseFocus(session) }, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text(if (session.status == FocusStatus.PAUSED) "Resume" else "Pause") }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                 TextButton(onClick = { vm.extendFocus(session) }) { Text("+5 min") }
                 TextButton(onClick = { vm.finishFocus(session, true) }) { Text("Done") }
@@ -231,8 +233,9 @@ class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao) 
             if (estimate.toIntOrNull() != null) Text("Plan for ${(((estimate.toInt() * 1.5) + 4) / 5).toInt() * 5} min · tap to use", color = Indigo, modifier = Modifier.fillMaxWidth().then(Modifier))
             Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(big, { big = it }); Text("Add to my Big 3") }
             Row(verticalAlignment = Alignment.CenterVertically) { Switch(remind, { remind = it }); Spacer(Modifier.width(8.dp)); Text("Reminder") }
-            Button(onClick = { val pieces = start.split(":"); val minute = if (pieces.size == 2) pieces[0].toIntOrNull()?.takeIf { it in 0..23 }?.let { it * 60 + (pieces[1].toIntOrNull()?.takeIf { m -> m in 0..59 } ?: 0) } else null; onSave(task.copy(title = title.trim(), notes = notes, area = area, durationMin = duration, estimateMin = estimate.toIntOrNull(), scheduledEpochDay = if (task.status == "INBOX") null else date.toEpochDay(), startMinute = minute, isBig3 = big, reminderEnabled = remind, status = if (task.status == "INBOX") "INBOX" else "PLANNED")) }, Modifier.fillMaxWidth().heightIn(min = 52.dp), enabled = title.isNotBlank()) { Text("Save task") }
+            Button(onClick = { val pieces = start.split(":"); val minute = if (pieces.size == 2) pieces[0].toIntOrNull()?.takeIf { it in 0..23 }?.let { it * 60 + (pieces[1].toIntOrNull()?.takeIf { m -> m in 0..59 } ?: 0) } else null; onSave(task.copy(title = title.trim(), notes = notes, area = area, durationMin = duration, estimateMin = estimate.toIntOrNull(), scheduledEpochDay = if (task.status == TaskStatus.INBOX) null else date.toEpochDay(), startMinute = minute, isBig3 = big, reminderEnabled = remind, status = if (task.status == TaskStatus.INBOX) TaskStatus.INBOX else TaskStatus.PLANNED)) }, Modifier.fillMaxWidth().heightIn(min = 52.dp), enabled = title.isNotBlank()) { Text("Save task") }
             if (task.id != 0L) TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("Cancel") }
         }
     }
 }
+

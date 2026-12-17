@@ -13,7 +13,36 @@ interface TaskDao {
     @Query("SELECT * FROM tasks WHERE scheduledEpochDay = :day AND isBig3 = 1 AND status = 'PLANNED'") fun bigThree(day: Long): Flow<List<TaskEntity>>
     @Query("SELECT * FROM tasks WHERE scheduledEpochDay = :day AND status IN ('PLANNED','DONE') ORDER BY startMinute IS NULL, startMinute") fun forDate(day: Long): Flow<List<TaskEntity>>
     @Query("SELECT * FROM tasks WHERE status = 'PLANNED' ORDER BY scheduledEpochDay, startMinute") fun allPlanned(): Flow<List<TaskEntity>>
+    @Query("SELECT * FROM tasks WHERE status = 'PLANNED' AND scheduledEpochDay < :day ORDER BY scheduledEpochDay") fun openBefore(day: Long): Flow<List<TaskEntity>>
+    @Query("SELECT * FROM tasks WHERE parentTaskId = :parentId ORDER BY createdAtMillis") fun subtasks(parentId: Long): Flow<List<TaskEntity>>
     @Insert suspend fun insert(task: TaskEntity): Long
     @Update suspend fun update(task: TaskEntity)
     @Query("DELETE FROM tasks WHERE id = :id") suspend fun delete(id: Long)
+}
+
+@Dao
+interface AreaDao {
+    @Query("SELECT * FROM life_areas ORDER BY sortOrder") fun observeAll(): Flow<List<LifeAreaEntity>>
+    @Insert(onConflict = androidx.room.OnConflictStrategy.IGNORE) suspend fun insertAll(areas: List<LifeAreaEntity>)
+}
+
+data class RoutineWithSteps(
+    @androidx.room.Embedded val routine: RoutineEntity,
+    @androidx.room.Relation(parentColumn = "id", entityColumn = "routineId") val steps: List<RoutineStepEntity>,
+)
+
+@Dao
+interface RoutineDao {
+    @androidx.room.Transaction
+    @Query("SELECT * FROM routines WHERE isActive = 1 ORDER BY name") fun activeWithSteps(): Flow<List<RoutineWithSteps>>
+    @Query("SELECT * FROM routines ORDER BY name") fun all(): Flow<List<RoutineEntity>>
+    @Insert suspend fun insert(routine: RoutineEntity): Long
+    @Update suspend fun update(routine: RoutineEntity)
+    @Query("DELETE FROM routines WHERE id = :id") suspend fun delete(id: Long)
+    @Query("SELECT * FROM routine_steps WHERE routineId = :routineId ORDER BY sortOrder") fun steps(routineId: Long): Flow<List<RoutineStepEntity>>
+    @Insert suspend fun insertStep(step: RoutineStepEntity): Long
+    @Update suspend fun updateStep(step: RoutineStepEntity)
+    @Query("DELETE FROM routine_steps WHERE id = :id") suspend fun deleteStep(id: Long)
+    @Query("SELECT * FROM routine_logs WHERE routineId = :routineId AND epochDay = :day LIMIT 1") suspend fun log(routineId: Long, day: Long): RoutineLogEntity?
+    @Insert(onConflict = androidx.room.OnConflictStrategy.REPLACE) suspend fun putLog(log: RoutineLogEntity)
 }
