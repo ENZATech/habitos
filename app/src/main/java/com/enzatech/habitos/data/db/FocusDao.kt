@@ -1,0 +1,14 @@
+package com.enzatech.habitos.data.db
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.Query
+import androidx.room.Update
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface FocusDao {
+    @Query("SELECT * FROM focus_sessions WHERE status IN ('RUNNING','PAUSED') ORDER BY id DESC LIMIT 1") fun active(): Flow<FocusSessionEntity?>
+    @Insert suspend fun insert(session: FocusSessionEntity): Long
+    @Update suspend fun update(session: FocusSessionEntity)
+}

@@ -1,0 +1,31 @@
+# Gradle
+.gradle/
+build/
+.kotlin/
+
+# Local SDK path
+local.properties
+
+# Logs
+*.log
+
+# Android Studio / IntelliJ
+captures/
+.externalNativeBuild/
+.cxx/
+*.aab
+*.apk
+output-metadata.json
+*.iml
+.idea/
+
+# Keystores (keep the fixed debug key used by CI)
+*.jks
+*.keystore
+!app/debug.keystore
+
+# Google Services
+google-services.json
+
+# Profiling
+*.hprof
