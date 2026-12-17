@@ -281,7 +281,7 @@ Done when: each setting takes effect immediately, and export followed by import 
 
 ### Phase 12: Polish and release
 
-1. Replace the placeholder icon with the final adaptive icon (indigo background, white check inside a circle).
+1. The final custom adaptive icon (obsidian background, emerald rings, checkmark, and amber dot) is already installed; do not replace it with an indigo placeholder.
 2. First-run onboarding: 3 short screens (Capture, Plan, Start small) with a Skip button, then the permission requests.
 3. Empty states for every list: kind tone, one line, one action.
 4. Accessibility pass: TalkBack labels, 200% font scale does not break layouts, text contrast at least 4.5:1.
