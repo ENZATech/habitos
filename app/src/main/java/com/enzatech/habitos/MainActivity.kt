@@ -1,9 +1,18 @@
 package com.enzatech.habitos
 
 import android.os.Bundle
+import android.content.Intent
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.app.DatePickerDialog
+import android.app.TimePickerDialog
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.LazyColumn
@@ -34,6 +43,7 @@ import com.enzatech.habitos.data.db.FocusDao
 import com.enzatech.habitos.data.db.FocusSessionEntity
 import com.enzatech.habitos.data.db.FocusStatus
 import com.enzatech.habitos.data.db.TaskStatus
+import com.enzatech.habitos.data.prefs.SettingsStore
 import com.enzatech.habitos.ui.theme.HabitOSTheme
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -49,15 +59,16 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val dao = (application as HabitOSApp).container.database.taskDao()
+        val app = application as HabitOSApp
+        val dao = app.container.database.taskDao()
         setContent {
-            val vm: HabitsViewModel = viewModel(factory = HabitsViewModel.factory(dao, (application as HabitOSApp).container.database.focusDao()))
+            val vm: HabitsViewModel = viewModel(factory = HabitsViewModel.factory(dao, app.container.database.focusDao(), app.container.settingsStore))
             HabitTheme { HabitRoot(vm) }
         }
     }
 }
 
-class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao) : ViewModel() {
+class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao, private val settingsStore: SettingsStore) : ViewModel() {
     val selectedDay = MutableStateFlow(LocalDate.now())
     private val today = LocalDate.now().toEpochDay()
     val inbox = dao.inbox().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -65,6 +76,8 @@ class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao) 
     val allPlanned = dao.allPlanned().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val activeFocus = focusDao.active().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
     val tab = MutableStateFlow("Today")
+    val bufferMultiplier = settingsStore.settings.map { it.bufferMultiplier }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 1.5f)
+    fun subtasks(parentId: Long): Flow<List<TaskEntity>> = dao.subtasks(parentId)
     fun add(title: String) { if (title.isNotBlank()) viewModelScope.launch { dao.insert(TaskEntity(title = title.trim())) } }
     fun plan(task: TaskEntity, date: LocalDate = selectedDay.value) { viewModelScope.launch { dao.update(task.copy(status = TaskStatus.PLANNED, scheduledEpochDay = date.toEpochDay())) } }
     fun save(task: TaskEntity) { viewModelScope.launch { if (task.id == 0L) dao.insert(task) else dao.update(task) } }
@@ -82,10 +95,13 @@ class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao) 
         if (task.isBig3 || starred < 3) dao.update(task.copy(isBig3 = !task.isBig3))
     } }
     fun delete(task: TaskEntity) { viewModelScope.launch { dao.delete(task.id) } }
+    fun undoDelete(task: TaskEntity) { viewModelScope.launch { dao.insert(task) } }
+    fun addSubtask(parentId: Long, title: String) { if (title.isNotBlank()) viewModelScope.launch { dao.insert(TaskEntity(title = title.trim(), parentTaskId = parentId, status = TaskStatus.PLANNED)) } }
+    fun deleteSubtask(task: TaskEntity) { viewModelScope.launch { dao.delete(task.id) } }
     fun select(value: String) { tab.value = value }
     companion object {
-        fun factory(dao: TaskDao, focusDao: FocusDao) = object : ViewModelProvider.Factory {
-            @Suppress("UNCHECKED_CAST") override fun <T : ViewModel> create(modelClass: Class<T>): T = HabitsViewModel(dao, focusDao) as T
+        fun factory(dao: TaskDao, focusDao: FocusDao, settingsStore: SettingsStore) = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST") override fun <T : ViewModel> create(modelClass: Class<T>): T = HabitsViewModel(dao, focusDao, settingsStore) as T
         }
     }
 }
@@ -100,15 +116,28 @@ class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao) 
     val allPlanned by vm.allPlanned.collectAsStateWithLifecycle()
     var draft by remember { mutableStateOf("") }
     var editing by remember { mutableStateOf<TaskEntity?>(null) }
+    val snackbar = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    val speechLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+        if (!spoken.isNullOrBlank()) vm.add(spoken)
+    }
+    val canSpeak = remember { SpeechRecognizer.isRecognitionAvailable(androidx.compose.ui.platform.LocalContext.current) }
+    val buffer by vm.bufferMultiplier.collectAsStateWithLifecycle()
     val focus by vm.activeFocus.collectAsStateWithLifecycle()
-    Scaffold(containerColor = Canvas, bottomBar = {
+    var childTasks by remember { mutableStateOf(emptyList<TaskEntity>()) }
+    LaunchedEffect(editing?.id) {
+        val id = editing?.id ?: return@LaunchedEffect
+        if (id > 0) vm.subtasks(id).collect { childTasks = it }
+    }
+    Scaffold(containerColor = Canvas, snackbarHost = { SnackbarHost(snackbar) }, bottomBar = {
         NavigationBar(containerColor = Color.White) {
             listOf("Today", "Inbox", "Plan", "Routines", "Me").forEach { label ->
                 NavigationBarItem(selected == label, onClick = { vm.select(label) }, icon = { Text(when(label) { "Today" -> "◷"; "Inbox" -> "＋"; "Plan" -> "▦"; "Routines" -> "⌁"; else -> "☺" }, style = MaterialTheme.typography.titleLarge) }, label = { Text(label) })
             }
         }
     }) { padding ->
-        editing?.let { task -> TaskEditor(task, onDismiss = { editing = null }, onSave = { vm.save(it); editing = null }) }
+        editing?.let { task -> TaskEditor(task, childTasks, buffer, onAddSubtask = { vm.addSubtask(task.id, it) }, onDeleteSubtask = vm::deleteSubtask, onDismiss = { editing = null }, onSave = { vm.save(it); editing = null }) }
         Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 22.dp)) {
             if (focus != null) FocusOverlay(focus!!, vm)
             when (selected) {
@@ -116,9 +145,9 @@ class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao) 
                     Spacer(Modifier.height(24.dp)); Text("Inbox", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Medium)
                     Text("Get it out of your head. You can plan it later.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(20.dp))
-                    OutlinedTextField(draft, { draft = it }, Modifier.fillMaxWidth(), placeholder = { Text("What's on your mind?") }, shape = RoundedCornerShape(16.dp), trailingIcon = { TextButton(onClick = { vm.add(draft); draft = "" }) { Text("Add") } }, singleLine = true, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { vm.add(draft); draft = "" }))
+                    OutlinedTextField(draft, { draft = it }, Modifier.fillMaxWidth(), placeholder = { Text("What's on your mind?") }, shape = RoundedCornerShape(16.dp), trailingIcon = { Row { if (canSpeak) TextButton(onClick = { speechLauncher.launch(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)) }) { Text("Mic") }; TextButton(onClick = { vm.add(draft); draft = "" }) { Text("Add") } } }, singleLine = true, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { vm.add(draft); draft = "" }))
                     Spacer(Modifier.height(12.dp))
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) { items(inbox, key = { it.id }) { task -> TaskCard(task, onAction = { vm.plan(task, LocalDate.now()) }, action = "Do today", onDone = {}, onStar = {}, onEdit = { editing = task }) } }
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) { items(inbox, key = { it.id }) { task -> SwipeTaskCard(task, onPlan = { vm.plan(task, LocalDate.now()) }, onDelete = { vm.delete(task); scope.launch { if (snackbar.showSnackbar("Task deleted", "Undo") == SnackbarResult.ActionPerformed) vm.undoDelete(task) } }, onEdit = { editing = task }) } }
                 }
                 "Today" -> {
                     Spacer(Modifier.height(28.dp)); Text(selectedDay.format(DateTimeFormatter.ofPattern("EEEE, MMM d")), color = Indigo, style = MaterialTheme.typography.titleMedium)
@@ -164,6 +193,24 @@ class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao) 
     }
 }
 
+@Composable private fun SwipeTaskCard(task: TaskEntity, onPlan: () -> Unit, onDelete: () -> Unit, onEdit: () -> Unit) {
+    var drag by remember(task.id) { mutableFloatStateOf(0f) }
+    var label by remember(task.id) { mutableStateOf("") }
+    Row(Modifier.fillMaxWidth().pointerInput(task.id) {
+        detectHorizontalDragGestures(onHorizontalDrag = { _, delta -> drag += delta }, onDragEnd = {
+            when {
+                drag > 80f -> { onPlan(); label = "Planned for today" }
+                drag < -80f -> onDelete()
+            }
+            drag = 0f
+        })
+    }, verticalAlignment = Alignment.CenterVertically) {
+        if (drag > 24f) Text("Do today", color = Indigo, modifier = Modifier.padding(end = 8.dp))
+        Column(Modifier.weight(1f)) { TaskCard(task, onPlan, "Do today", {}, {}, onEdit) }
+        if (drag < -24f) Text("Delete", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 8.dp))
+    }
+}
+
 @Composable private fun EmptyToday(onInbox: () -> Unit) {
     Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) {
         Column(Modifier.fillMaxWidth().padding(22.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -204,7 +251,8 @@ class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao) 
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable private fun TaskEditor(task: TaskEntity, onDismiss: () -> Unit, onSave: (TaskEntity) -> Unit) {
+@Composable private fun TaskEditor(task: TaskEntity, subtasks: List<TaskEntity>, bufferMultiplier: Float, onAddSubtask: (String) -> Unit, onDeleteSubtask: (TaskEntity) -> Unit, onDismiss: () -> Unit, onSave: (TaskEntity) -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     var title by remember(task.id) { mutableStateOf(task.title) }
     var notes by remember(task.id) { mutableStateOf(task.notes) }
     var area by remember(task.id) { mutableStateOf(task.area) }
@@ -214,6 +262,7 @@ class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao) 
     var start by remember(task.id) { mutableStateOf(task.startMinute?.let { "%02d:%02d".format(it / 60, it % 60) } ?: "") }
     var big by remember(task.id) { mutableStateOf(task.isBig3) }
     var remind by remember(task.id) { mutableStateOf(task.reminderEnabled) }
+    var newSubtask by remember(task.id) { mutableStateOf("") }
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(if (task.id == 0L) "Plan a task" else "Edit task", style = MaterialTheme.typography.headlineSmall)
@@ -221,16 +270,34 @@ class HabitsViewModel(private val dao: TaskDao, private val focusDao: FocusDao) 
             OutlinedTextField(notes, { notes = it }, Modifier.fillMaxWidth(), label = { Text("Notes") }, minLines = 2)
             Text("Area", style = MaterialTheme.typography.labelLarge)
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { items(listOf("Study", "Health", "Social", "Chores", "Rest", "Fun")) { name -> FilterChip(area == name, { area = if (area == name) "" else name }, label = { Text(name) }) } }
-            Text("Date · ${date.format(DateTimeFormatter.ofPattern("EEE, MMM d"))}")
+            TextButton(onClick = {
+                DatePickerDialog(context, { _, year, month, day -> date = LocalDate.of(year, month + 1, day) }, date.year, date.monthValue - 1, date.dayOfMonth).show()
+            }) { Text("Date · ${date.format(DateTimeFormatter.ofPattern("EEE, MMM d"))}") }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = { date = date.minusDays(1) }, modifier = Modifier.weight(1f)) { Text("Previous day") }
                 OutlinedButton(onClick = { date = date.plusDays(1) }, modifier = Modifier.weight(1f)) { Text("Next day") }
             }
-            OutlinedTextField(start, { value -> start = value.filter { it.isDigit() || it == ':' }.take(5) }, Modifier.fillMaxWidth(), label = { Text("Start time (HH:mm, optional)") }, singleLine = true)
+            OutlinedButton(onClick = {
+                val pieces = start.split(":")
+                val hour = pieces.getOrNull(0)?.toIntOrNull() ?: 9
+                val minute = pieces.getOrNull(1)?.toIntOrNull() ?: 0
+                TimePickerDialog(context, { _, h, m -> start = "%02d:%02d".format(h, m) }, hour, minute, false).show()
+            }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(if (start.isBlank()) "Choose start time (optional)" else "Start time · $start") }
             Text("Duration")
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { items(listOf(5, 15, 25, 45, 60, 90)) { mins -> FilterChip(duration == mins, { duration = mins }, label = { Text("$mins min") }) } }
             OutlinedTextField(estimate, { estimate = it.filter(Char::isDigit).take(3) }, Modifier.fillMaxWidth(), label = { Text("Estimate in minutes (optional)") }, singleLine = true)
-            if (estimate.toIntOrNull() != null) Text("Plan for ${(((estimate.toInt() * 1.5) + 4) / 5).toInt() * 5} min · tap to use", color = Indigo, modifier = Modifier.fillMaxWidth().then(Modifier))
+            estimate.toIntOrNull()?.let { estimateValue ->
+                val buffered = (kotlin.math.ceil(estimateValue * bufferMultiplier / 5f) * 5).toInt()
+                TextButton(onClick = { duration = buffered }) { Text("Plan for $buffered min · tap to use", color = Indigo) }
+            }
+            if (task.id > 0) {
+                Text("Subtasks", style = MaterialTheme.typography.titleMedium)
+                subtasks.forEach { child -> Row(verticalAlignment = Alignment.CenterVertically) { Text(child.title, Modifier.weight(1f)); TextButton(onClick = { onDeleteSubtask(child) }) { Text("Remove") } } }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(newSubtask, { newSubtask = it }, Modifier.weight(1f), label = { Text("Add a small step") }, singleLine = true)
+                    TextButton(onClick = { onAddSubtask(newSubtask); newSubtask = "" }, enabled = newSubtask.isNotBlank()) { Text("Add") }
+                }
+            }
             Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(big, { big = it }); Text("Add to my Big 3") }
             Row(verticalAlignment = Alignment.CenterVertically) { Switch(remind, { remind = it }); Spacer(Modifier.width(8.dp)); Text("Reminder") }
             Button(onClick = { val pieces = start.split(":"); val minute = if (pieces.size == 2) pieces[0].toIntOrNull()?.takeIf { it in 0..23 }?.let { it * 60 + (pieces[1].toIntOrNull()?.takeIf { m -> m in 0..59 } ?: 0) } else null; onSave(task.copy(title = title.trim(), notes = notes, area = area, durationMin = duration, estimateMin = estimate.toIntOrNull(), scheduledEpochDay = if (task.status == TaskStatus.INBOX) null else date.toEpochDay(), startMinute = minute, isBig3 = big, reminderEnabled = remind, status = if (task.status == TaskStatus.INBOX) TaskStatus.INBOX else TaskStatus.PLANNED)) }, Modifier.fillMaxWidth().heightIn(min = 52.dp), enabled = title.isNotBlank()) { Text("Save task") }
