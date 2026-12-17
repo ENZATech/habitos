@@ -17,6 +17,7 @@ class BootReceiver : BroadcastReceiver() {
                 val app = context.applicationContext as HabitOSApp
                 val lead = app.container.settingsStore.settings.first().reminderLeadMin
                 app.container.database.taskDao().reminderTasks().forEach { app.container.reminderScheduler.scheduleFor(it, lead) }
+                app.container.database.routineDao().reminderRoutines().forEach { app.container.reminderScheduler.scheduleRoutine(it) }
             } finally { pending.finish() }
         }
     }

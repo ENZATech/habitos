@@ -39,6 +39,8 @@ interface RoutineDao {
     @androidx.room.Transaction
     @Query("SELECT * FROM routines WHERE isActive = 1 ORDER BY name") fun activeWithSteps(): Flow<List<RoutineWithSteps>>
     @Query("SELECT * FROM routines ORDER BY name") fun all(): Flow<List<RoutineEntity>>
+    @Query("SELECT * FROM routines WHERE isActive = 1 AND startMinute IS NOT NULL") suspend fun reminderRoutines(): List<RoutineEntity>
+    @Query("SELECT * FROM routines WHERE id = :id LIMIT 1") suspend fun getRoutine(id: Long): RoutineEntity?
     @Insert suspend fun insert(routine: RoutineEntity): Long
     @Update suspend fun update(routine: RoutineEntity)
     @Query("DELETE FROM routines WHERE id = :id") suspend fun delete(id: Long)
@@ -46,6 +48,7 @@ interface RoutineDao {
     @Insert suspend fun insertStep(step: RoutineStepEntity): Long
     @Update suspend fun updateStep(step: RoutineStepEntity)
     @Query("DELETE FROM routine_steps WHERE id = :id") suspend fun deleteStep(id: Long)
+    @Query("DELETE FROM routine_steps WHERE routineId = :routineId") suspend fun deleteSteps(routineId: Long)
     @Query("SELECT * FROM routine_logs WHERE routineId = :routineId AND epochDay = :day LIMIT 1") suspend fun log(routineId: Long, day: Long): RoutineLogEntity?
     @Insert(onConflict = androidx.room.OnConflictStrategy.REPLACE) suspend fun putLog(log: RoutineLogEntity)
 }

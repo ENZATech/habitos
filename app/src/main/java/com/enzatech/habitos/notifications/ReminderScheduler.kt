@@ -10,7 +10,10 @@ import android.content.pm.PackageManager
 import com.enzatech.habitos.R
 import android.os.Build
 import com.enzatech.habitos.data.db.TaskEntity
+import com.enzatech.habitos.data.db.RoutineEntity
 import com.enzatech.habitos.domain.computeReminderTimes
+import java.time.LocalDate
+import java.time.ZoneId
 
 class ReminderScheduler(private val context: Context) {
     private val alarms = context.getSystemService(AlarmManager::class.java)
@@ -36,6 +39,28 @@ class ReminderScheduler(private val context: Context) {
             val intent = Intent(context, ReminderReceiver::class.java).apply { action = ACTION_REMINDER }
             PendingIntent.getBroadcast(context, requestCode(taskId, kind.name), intent, PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE)?.let(alarms::cancel)
         }
+    }
+
+    fun scheduleRoutine(routine: RoutineEntity) {
+        val id = routine.id
+        val start = routine.startMinute
+        if (!routine.isActive || start == null || routine.daysMask == 0) return
+        val today = LocalDate.now()
+        val now = System.currentTimeMillis()
+        val zone = ZoneId.systemDefault()
+        val next = (0..7).asSequence().map { today.plusDays(it.toLong()) }
+            .firstOrNull { day -> routine.daysMask and (1 shl (day.dayOfWeek.value - 1)) != 0 && day.atStartOfDay(zone).plusMinutes(start.toLong()).toInstant().toEpochMilli() > now }
+            ?: return
+        val trigger = next.atStartOfDay(zone).plusMinutes(start.toLong()).toInstant().toEpochMilli()
+        val intent = Intent(context, RoutineReminderReceiver::class.java).putExtra("routineId", id).putExtra("routineName", routine.name)
+        val pi = PendingIntent.getBroadcast(context, requestCode(id, "ROUTINE"), intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        if (Build.VERSION.SDK_INT < 31 || alarms.canScheduleExactAlarms()) alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, trigger, pi)
+        else alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, trigger, pi)
+    }
+
+    fun cancelRoutine(routineId: Long) {
+        val intent = Intent(context, RoutineReminderReceiver::class.java)
+        PendingIntent.getBroadcast(context, requestCode(routineId, "ROUTINE"), intent, PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE)?.let(alarms::cancel)
     }
 
     fun notifyFocusFinished(taskId: Long, title: String) {

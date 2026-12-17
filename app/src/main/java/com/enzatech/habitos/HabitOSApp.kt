@@ -19,6 +19,7 @@ class HabitOSApp : Application() {
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             val lead = container.settingsStore.settings.first().reminderLeadMin
             container.database.taskDao().reminderTasks().forEach { container.reminderScheduler.scheduleFor(it, lead) }
+            container.database.routineDao().reminderRoutines().forEach { container.reminderScheduler.scheduleRoutine(it) }
         }
     }
 }

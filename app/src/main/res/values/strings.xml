@@ -12,4 +12,5 @@
     <string name="reminder_permission_explanation">Allow notifications so HabitOS can gently remind you when it is time to start.</string>
     <string name="focus_finished_title">Focus session complete</string>
     <string name="focus_finished_message">Nice work on %1$s.</string>
+    <string name="routine_start_reminder">It’s time to start your routine.</string>
 </resources>
